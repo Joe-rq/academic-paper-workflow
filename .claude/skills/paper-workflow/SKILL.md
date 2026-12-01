@@ -114,7 +114,7 @@ version: 2.0.0
 
 **看门狗**：`/paper-workflow watchdog` → 进度 + 下一步 + 对齐验证。
 
-**证据门禁**：`audit` 不为 `PASS` 不得进入 Stage 9 构建投稿版（纯观点 / 随笔类由作者确认后豁免）；`UNCHECKABLE` 仅限项目外非关键背景事实、不单独阻断 PASS；关键类型缺证据会判 `UNSUPPORTED`（FAIL），须补素材或收窄表述后重跑至 `PASS`；`verify` 未通过不得生成投稿版。
+**证据门禁**：`audit` 不为 `PASS` 不得进入 Stage 9 构建投稿版（纯观点 / 随笔类由作者确认后豁免）；`UNCHECKABLE` 仅限项目外非关键背景事实、不单独阻断 PASS；关键类型缺证据会判 `UNSUPPORTED`（FAIL），须补素材或收窄表述后重跑至 `PASS`；`verify` 退出码不是 0 不得生成投稿版：1 是有必须处理的问题，3 是有条目因接口不可用没能核实（先重跑；等不及就先人工核对）。
 
 ## 项目结构约定
 

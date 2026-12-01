@@ -9,8 +9,9 @@ _academic_db 模块发出）。库里查不到不等于文献不存在，只提�
   python verify_references.py --input paper.md --offline   只做格式检查，不联网
   python verify_references.py --input paper.md --json      结果以 JSON 打印到标准输出
 
-退出码：0 没有必须处理的问题；1 有（格式错误、DOI 不存在、DOI 与题名不符）；
-2 参数或输入文件有问题。
+退出码：0 通过（没有必须处理的问题，也没有因接口不可用没能核实的条目）；1 有必须处理的问题
+（格式错误、DOI 不存在、DOI 与题名不符）；3 没有必须处理的问题，但有因接口不可用没能核实的
+条目，不能算通过；2 参数或输入文件有问题。
 """
 
 import argparse
@@ -319,18 +320,19 @@ def decide(fmt: Format, timeout: float) -> tuple[str, str, str]:
                 "",
             )
         db_title = clip(result.get("db_title"), 40) or "库里没有登记题名"
-        if fmt.title:
+        if not fmt.title:
+            # 没切出题名就没法比对：不是比对不上，不能当成编造证据。
             return (
-                "mismatch",
-                f"DOI {fmt.doi} 在 Crossref 已注册，但库中题名《{db_title}》与著录题名不一致，"
-                "高度疑似张冠李戴",
-                "请核对 DOI 指向的是不是这篇文献；不是就改正 DOI 或题名",
+                "manual",
+                f"DOI {fmt.doi} 在 Crossref 已注册，但著录里没切出题名、没法比对"
+                f"（库中题名《{db_title}》）",
+                "请对照库中题名修正著录，再重新校验",
             )
         return (
             "mismatch",
-            f"DOI {fmt.doi} 在 Crossref 已注册，但著录里没切出题名、没法比对"
-            f"（库中题名《{db_title}》），疑似张冠李戴",
-            "请对照库中题名修正著录，再重新校验",
+            f"DOI {fmt.doi} 在 Crossref 已注册，但库中题名《{db_title}》与著录题名不一致，"
+            "高度疑似张冠李戴",
+            "请核对 DOI 指向的是不是这篇文献；不是就改正 DOI 或题名",
         )
     if not fmt.title:
         return (
@@ -424,7 +426,7 @@ def summarize(report: dict) -> str:
             f"可核实 {report['total'] - counts['skip']} 条",
             f"已核实 {counts['verified']}",
             group("疑似编造", fabricated),
-            group("需人工核实", pending),
+            group("需人工处理", pending),
             f"跳过 {counts['skip']}",
             f"格式错误 {counts['format_error']}",
         ]
@@ -432,9 +434,12 @@ def summarize(report: dict) -> str:
 
 
 def conclude(report: dict) -> str:
-    if not report["hard_fail"]:
-        return "结论：没有必须处理的问题。"
     counts = report["counts"]
+    if not report["hard_fail"]:
+        unfixed = counts.get("offline", 0)
+        if unfixed:
+            return f"结论：没有必须处理的问题；有 {unfixed} 条因接口不可用没能核实，不能算通过。"
+        return "结论：没有必须处理的问题。"
     bits = [
         f"{STATUS_LABELS[status]} {counts[status]}"
         for status in MUST_FIX
@@ -513,7 +518,10 @@ def run(argv: list[str] | None = None) -> int:
         print(json.dumps(report, ensure_ascii=False, indent=2))
     else:
         print(render_text(report, missing, uncited))
-    return 1 if report["hard_fail"] else 0
+    if report["hard_fail"]:
+        return 1
+    # 没有必须处理的问题，但有条目因接口不可用没能核实：不能算通过。
+    return 3 if counts["offline"] else 0
 
 
 def main(argv: list[str] | None = None) -> int:
