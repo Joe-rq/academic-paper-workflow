@@ -260,3 +260,25 @@
 - `git grep` 确认：外部 skill `/deep-research` 的调用写法与 `academic-paper` 这个 skill 名，在 SKILL.md、README、`docs/`、`CLAUDE.md`、检索指南里残留 0 处（`dynamic-workflows.md` 里指 Claude Code 内置命令的两处除外）；`color-font-skill` 与 `academic-pipeline` 两个名字只剩本文件里有（记的是删去这件事）；“召回率有限”残留 0 处；自评表的权重列与总分一行残留 0 处。
 - 三处清单一致：README“依赖 Skill”、SKILL.md 的 `doctor` 可选清单、`docs/skill-integration.md` 的“外部 Skill”一节，可选的外部 skill 都是 `humanizer-cn` 与 `md-to-docx`。
 - 路径引用检查：本批改过的八份文档里解析不到的路径，都是论文项目里运行时才有的文件（`project_context.md`、`ledger.json`、`research/prereg.md` 等）或用户侧另行安装的文件（`.mcp.json`、`cnki_download.py`、外部工具自带的 `.claude/skills/sci-download.md`）。
+
+## 批次 6：落地（2026-12-01）
+
+按第 99 条的决定执行。这一节记做了什么、怎么核对的；备份文件放在哪里只有作者自己知道，这里不写路径。
+
+### 经过
+
+1. 分支上最后一个提交推送之后，手动触发的 CI 通过（lint、smoke 两个 job）。
+2. **备份**。`git bundle create … --all` 把两个分支的完整历史存成一个 bundle 文件（master 20 个提交，`refactor/provenance` 29 个提交），放在仓库目录旁边，不推送、不发布。核对：`git bundle verify` 通过，记录的是完整历史；从 bundle 克隆到临时目录，两个分支逐个提交比对与原仓库一致，改造前的 `LICENSE`（CC BY-NC 4.0）能原样取出来。临时克隆核对之后删除。
+3. **根提交**。用分支最后一个提交的文件树造了一个没有父提交的提交（`a8bc461`）：`git diff` 为空，跟踪的文件 86 个。提交说明写用途、五个 skill、MIT，并注明它是公开历史的起点。
+4. **强推**。先预检：远程 master 与分支的指向都没有变；fork、PR、issue、Release 都是 0；master 没有分支保护。然后 `git push --force-with-lease=master:<旧哈希>` 把 master 换成根提交，再删除远程的 `refactor/provenance`。本地 master 指到根提交，本地旧分支删除。
+5. **核对**。经 API 查到 master 上只有 1 个提交、父提交 0 个，分支只剩 master；push 触发的 CI 通过。
+
+### 需要作者自己处理的事
+
+- **旧提交在服务器上还取得到**。改造前的提交、分支上的提交，按哈希经 API 仍能读到内容。要彻底清除，需要联系 GitHub Support，请他们清掉这些不再属于任何分支的提交和缓存。在那之前，知道哈希的人仍能看到改造前的版本。本文件和 `docs/provenance.md` 不写这些哈希。
+- 别处如果有这个仓库的旧克隆，不要再 push。
+- 备份文件里有改造前的内容，不要发布。
+
+### Deviations
+
+103. **第一次强推没有推出去**。zsh 把 `$NEW:refs/heads/master` 里的 `:r` 当成了变量修饰符，源引用被改坏，git 报错退出，远程没有变化。给变量加上大括号之后重试成功。租约式强推在这里没有起作用，也没有需要它起作用：预检与推送之间远程没有变化。
