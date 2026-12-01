@@ -60,6 +60,8 @@ SKIP_DIRS = {
     "output",
     "_archive",
 }
+# 以这些结尾的目录也不看：*.egg-info 是本地安装生成的元数据，已被 .gitignore 排除。
+SKIP_DIR_SUFFIXES = (".egg-info",)
 MIN_ID = 10  # 判为标识符所需的最少字母数
 MAX_SOURCES = 200  # 每条共有串最多记多少个来源文件
 CJK = re.compile(r"[㐀-䶿一-鿿]")
@@ -154,7 +156,9 @@ def read(p: str) -> str:
 def list_files(root: str) -> list[str]:
     out = []
     for dp, dns, fns in os.walk(root):
-        dns[:] = sorted(d for d in dns if d not in SKIP_DIRS)
+        dns[:] = sorted(
+            d for d in dns if d not in SKIP_DIRS and not d.endswith(SKIP_DIR_SUFFIXES)
+        )
         for fn in fns:
             if os.path.splitext(fn)[1].lower() in EXT:
                 out.append(os.path.join(dp, fn))
