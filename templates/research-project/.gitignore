@@ -1,0 +1,27 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+
+# 过程材料（只忽略项目根）
+/_scratch/
+output/
+*.docx
+*.pdf
+
+# 数据与权重
+data/
+weights/
+*.ckpt
+*.safetensors
+*.parquet
+
+# 密钥
+.env
+.env.local
+
+# 系统
+.DS_Store
+
+# Claude Code
+.claude/settings.local.json
