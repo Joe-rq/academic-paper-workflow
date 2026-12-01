@@ -1,320 +1,536 @@
-"""参考文献验证：检测 AI 编造文献。
+"""参考文献真实性校验：检查一篇 Markdown 论文的参考文献表，找出疑似 AI 编造的文献。
 
-两道互补检查：
-  Check A（格式合规，确定性）—— GB/T 7714 五阶段解析 + 三档规则
-  Check B（存在性验证，尽力而为）—— 按"实际可验证性"分层查询学术数据库
+每条文献先做格式检查（不联网），再按情况做存在性检查（联网，请求全部经由同目录的
+_academic_db 模块发出）。库里查不到不等于文献不存在，只提示人工核对；能当作编造证据的
+只有“DOI 未注册”和“DOI 已注册但题名对不上”两种。
 
-诚实的设计：中文职教期刊多无 DOI，OpenAlex/Crossref 收录不全。因此
-  - DOI_MISMATCH（DOI 真实但题名不符）= 最强防伪造信号（疑似张冠李戴/缝合）
-  - 中文文献 OpenAlex 未命中 ≠ 编造，标"需人工核实"（建议知网/万方）
-  - [S]/[Z]/[EB-OL] 标准政策网络资源 = 跳过（设计上不可库验）
+用法：
+  python verify_references.py --input paper.md            格式检查 + 存在性检查（联网）
+  python verify_references.py --input paper.md --offline   只做格式检查，不联网
+  python verify_references.py --input paper.md --json      结果以 JSON 打印到标准输出
 
-用法:
-  python verify_references.py --input paper.md              # 完整验证（在线）
-  python verify_references.py --input paper.md --offline     # 仅格式校验（离线）
-  python verify_references.py --input paper.md --json        # JSON 输出
+退出码：0 没有必须处理的问题；1 有（格式错误、DOI 不存在、DOI 与题名不符）；
+2 参数或输入文件有问题。
 """
-from __future__ import annotations
 
 import argparse
 import json
+import math
 import re
 import sys
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+from datetime import date
 from pathlib import Path
+from typing import NoReturn
 
-from _academic_db import (
-    ApiUnavailable,
-    extract_doi,
-    normalize_reference,
-    query_crossref_doi,
-    query_openalex_title,
-)
-from validate_citations import validate as check_numbering
+import _academic_db
+import validate_citations
 
-# GB/T 7714 类型标签（含复合型 EB/OL 等）
-_TYPE_TAG_PAT = re.compile(r"\[([A-Z]+(?:/[A-Z]+)?)\]")
-# 不进数据库验证的类型：标准[S]/政策[Z]/网络[EB-OL]/报告[R]/专利[P]/档案[A]
-_NON_DB_TYPES = {"S", "Z", "R", "P", "A", "EB", "DB", "CP", "EB/OL", "DB/OL", "CP/OL"}
-_YEAR_PAT = re.compile(r"\b(19\d{2}|20\d{2})\b")
-_DOI_FORMAT_PAT = re.compile(r"^10\.\d{4,9}/\S+$")
-_REF_LINE_PAT = re.compile(r"^\[(\d+)\]\s+(.+)$", re.MULTILINE)
-_CURRENT_YEAR = 2026
-
-# 状态标识
-S_VERIFIED = "verified"          # ✅ 已核实（DB 命中）
-S_SUSPECT = "suspect"            # ❌ 疑似编造（DOI 404）
-S_MISMATCH = "mismatch"          # ⚠️ 题名与 DOI 不符（疑似张冠李戴/缝合）
-S_MANUAL = "manual"              # ◐ 需人工核实（DB 未收录，建议知网/万方）
-S_SKIP = "skip"                  # — 跳过（标准/政策/网络资源）
-S_OFFLINE = "offline"            # ◐ 网络不可达，跳过存在性验证
-S_FORMAT_ERR = "format_error"    # ✗ 格式错误（Check A HIGH）
-S_FORMAT_OK = "format_ok"        # ✓ 格式通过（离线模式，未做存在性验证）
-
-_EMOJI = {
-    S_VERIFIED: "✅", S_SUSPECT: "❌", S_MISMATCH: "⚠️",
-    S_MANUAL: "◐", S_SKIP: "—", S_OFFLINE: "◐", S_FORMAT_ERR: "✗",
-    S_FORMAT_OK: "✓",
+# 八个状态标识和文本报告里的标签，别的程序和文档要认，不能改写。
+STATUS_LABELS = {
+    "verified": "已核实",
+    "suspect": "DOI 不存在（疑似编造）",
+    "mismatch": "DOI 与题名不符",
+    "manual": "需人工核实",
+    "skip": "跳过",
+    "offline": "接口不可用",
+    "format_error": "格式错误",
+    "format_ok": "格式通过",
 }
+MUST_FIX = ("format_error", "suspect", "mismatch")
+# 这些类型的文献本来就不进学术数据库，查了也是白查。
+SKIP_TYPES = frozenset({"S", "Z", "R", "P", "A", "EB", "DB", "CP", "EB/OL", "DB/OL", "CP/OL"})
+HIGH, MEDIUM = "HIGH", "MEDIUM"
+
+REFS_HEADING_RE = re.compile(r"^#+\s*参考文献\s*$")
+HEADING_RE = re.compile(r"^#+\s")
+ENTRY_RE = re.compile(r"^\[(\d+)\]\s+(.+)$")
+NUMBER_PREFIX_RE = re.compile(r"^\[\d+\]\s*")
+TYPE_MARK_RE = re.compile(r"\[([A-Z]+(?:/[A-Z]+)?)\]")
+# 年份前后不能挨着单词字符（字母、数字、下划线、汉字都算）。
+YEAR_RE = re.compile(r"(?<!\w)[0-9]{4}(?!\w)")
+PENDING_RE = re.compile(r"\[(?:待人工核验|待补充|待确认|待完善)[^\]]*\]")
+URL_RE = re.compile(r"https?://\S+")
+DIGITS_RE = re.compile(r"[0-9]+")
+
+YEAR_RANGE = (1900, 2099)
+DEFAULT_TIMEOUT = 8.0
+DEFAULT_PARALLEL = 3
 
 
-def extract_references_section(md_text: str) -> list[tuple[int, str]]:
-    """提取参考文献节：'# 参考文献' 之后到下一个标题或文末。"""
+class Bail(Exception):
+    """带着退出码和一句说明中止，由 main 统一打印到标准错误。"""
+
+    def __init__(self, code: int, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+
+
+@dataclass
+class Format:
+    """一条文献的格式检查结果。"""
+
+    type_mark: str | None
+    year: int | None
+    author: str
+    title: str
+    doi: str | None
+    issues: list[tuple[str, str]]
+
+    @property
+    def blocked(self) -> bool:
+        return any(tier == HIGH for tier, _ in self.issues)
+
+
+@dataclass
+class Reference:
+    """一条文献的最终结果。"""
+
+    num: int
+    raw: str
+    fmt: Format | None
+    status: str
+    evidence: str
+    action: str
+
+    def to_dict(self) -> dict:
+        fmt = self.fmt
+        return {
+            "num": self.num,
+            "raw": self.raw,
+            "type": fmt.type_mark if fmt else None,
+            "year": fmt.year if fmt else None,
+            "doi": fmt.doi if fmt else None,
+            "format_issues": [list(issue) for issue in fmt.issues] if fmt else [],
+            "status": self.status,
+            "evidence": self.evidence,
+            "action": self.action,
+        }
+
+
+def hide_urls(text: object) -> str:
+    """异常消息里万一带着请求地址，报告里不能出现，换成占位。"""
+    return URL_RE.sub("[地址略]", str(text).strip())
+
+
+def describe(exc: BaseException) -> str:
+    """异常的类型名和消息；消息为空就只有类型名。"""
+    message = hide_urls(exc)
+    return f"{type(exc).__name__}：{message}" if message else type(exc).__name__
+
+
+def clip(text: object, limit: int) -> str:
+    """截到 limit 个字符以内，超了就留出一个省略号；空的或不是字符串返回空串。"""
+    if not isinstance(text, str) or not text.strip():
+        return ""
+    if len(text) <= limit:
+        return text
+    return text[: limit - 1] + "…"
+
+
+def head(text: str, count: int) -> str:
+    """带出题名的前 count 个字符；被截断时在后面加省略号。"""
+    return text[:count] + ("…" if len(text) > count else "")
+
+
+# ---------------------------------------------------------------- 命令行
+
+
+class Parser(argparse.ArgumentParser):
+    def error(self, message: str) -> NoReturn:
+        self.exit(2, f"参数不合法：{message}\n")
+
+
+def parse_timeout(value: str) -> float:
+    try:
+        seconds = float(value)
+    except ValueError:
+        seconds = math.nan
+    # nan、inf 都不算“正数秒”。
+    if not (math.isfinite(seconds) and seconds > 0):
+        raise Bail(2, f"参数不合法：--timeout 要是正数秒（可带小数），收到的是“{value}”")
+    return seconds
+
+
+def parse_parallel(value: str) -> int:
+    if not DIGITS_RE.fullmatch(value) or int(value) < 1:
+        raise Bail(2, f"参数不合法：--max-parallel 要是不小于 1 的整数，收到的是“{value}”")
+    return int(value)
+
+
+def parse_args(argv: list[str] | None) -> argparse.Namespace:
+    parser = Parser(description="检查 Markdown 论文的参考文献表，找出疑似 AI 编造的文献。")
+    parser.add_argument("--input", required=True, metavar="文件", help="Markdown 论文，UTF-8 编码")
+    parser.add_argument("--offline", action="store_true", help="只做格式检查，不联网")
+    parser.add_argument("--json", action="store_true", help="结果以 JSON 打印到标准输出")
+    parser.add_argument(
+        "--timeout",
+        default=str(DEFAULT_TIMEOUT),
+        metavar="秒",
+        help="单次请求的超时秒数，可带小数（默认 8）",
+    )
+    parser.add_argument(
+        "--max-parallel",
+        default=str(DEFAULT_PARALLEL),
+        metavar="个数",
+        help="存在性检查同时进行的查询数（默认 3）",
+    )
+    args = parser.parse_args(argv)
+    args.timeout = parse_timeout(args.timeout)
+    args.max_parallel = parse_parallel(args.max_parallel)
+    return args
+
+
+def relax_streams() -> None:
+    # Windows 的 GBK 控制台编不出的字符用替代字符显示，不让程序崩。
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(errors="replace")
+        except (AttributeError, ValueError, OSError):
+            pass
+
+
+def read_paper(path: str) -> str:
+    try:
+        return Path(path).read_text(encoding="utf-8-sig")
+    except UnicodeDecodeError as exc:
+        raise Bail(2, f"输入文件不是 UTF-8 文本：{path}（{exc.reason}）") from None
+    except FileNotFoundError:
+        raise Bail(2, f"输入文件不存在：{path}") from None
+    except IsADirectoryError:
+        raise Bail(2, f"输入路径是目录，不是文件：{path}") from None
+    except OSError as exc:
+        raise Bail(2, f"读不了输入文件 {path}（{type(exc).__name__}）") from None
+
+
+# ---------------------------------------------------------------- 找条目
+
+
+def find_section_lines(md_text: str) -> list[str] | None:
+    """取“参考文献”标题到下一个标题之间的行；没有这个标题返回 None。"""
     lines = md_text.splitlines()
-    start = None
-    for i, line in enumerate(lines):
-        if re.match(r"^#+\s*参考文献\s*$", line.strip()):
-            start = i + 1
-            break
+    start = next(
+        (i + 1 for i, line in enumerate(lines) if REFS_HEADING_RE.match(line.strip())),
+        None,
+    )
     if start is None:
-        return []
-    refs: list[tuple[int, str]] = []
-    for line in lines[start:]:
-        s = line.strip()
-        if re.match(r"^#+\s", s):  # 下一个标题（附录/致谢等）→ 结束
-            break
-        m = _REF_LINE_PAT.match(s)
-        if m:
-            refs.append((int(m.group(1)), m.group(2)))
-    return refs
+        return None
+    end = next(
+        (j for j in range(start, len(lines)) if HEADING_RE.match(lines[j].strip())),
+        len(lines),
+    )
+    return lines[start:end]
 
 
-def parse_reference(num: int, body: str) -> tuple[dict, list[tuple[str, str]]]:
-    """GB/T 7714 五阶段解析。返回 (字段 dict, 格式问题列表[(级别, 说明)])。"""
-    text = normalize_reference(f"[{num}] {body}")
-    core = re.match(r"^\[\d+\]\s+(.+)$", text)
-    core = core.group(1) if core else text
+def parse_entries(section_lines: list[str]) -> list[tuple[int, str]]:
+    """形如“[编号] 正文”的行各算一条，按编号升序；别的行不看。"""
+    entries = []
+    for line in section_lines:
+        match = ENTRY_RE.match(line.strip())
+        if match:
+            entries.append((int(match.group(1)), match.group(2)))
+    entries.sort(key=lambda entry: entry[0])
+    return entries
+
+
+# ---------------------------------------------------------------- 格式检查
+
+
+def find_year(text: str) -> int | None:
+    for match in YEAR_RE.finditer(text):
+        number = int(match.group(0))
+        if YEAR_RANGE[0] <= number <= YEAR_RANGE[1]:
+            return number
+    return None
+
+
+def check_format(num: int, raw: str, this_year: int) -> Format:
+    # 整理：带上编号交给现成模块，再把编号去掉。
+    normalized = _academic_db.normalize_reference(f"[{num}] {raw}")
+    text = NUMBER_PREFIX_RE.sub("", normalized, count=1)
+
+    mark = TYPE_MARK_RE.search(text)
+    type_mark = mark.group(1) if mark else None
+    year = find_year(text)
+
+    author = title = ""
+    if mark:
+        author, _, title = text[: mark.start()].partition(". ")
+        author, title = author.strip(), title.strip()
+
+    doi = _academic_db.extract_doi(text)
 
     issues: list[tuple[str, str]] = []
-
-    # 阶段 3：类型标签
-    tag_match = _TYPE_TAG_PAT.search(core)
-    tag = tag_match.group(1) if tag_match else None
-    if not tag:
-        issues.append(("HIGH", "缺少文献类型标签（[J]/[M] 等）"))
-
-    # 阶段 5：年份
-    years = _YEAR_PAT.findall(core)
-    year = int(years[0]) if years else None
-    if not years:
-        issues.append(("HIGH", "缺少年份"))
-    elif year is not None and (year < 1900 or year > _CURRENT_YEAR + 1):
-        issues.append(("HIGH", f"年份越界: {year}"))
-
-    # 阶段 4：作者 + 题名（标签前，按首个 ". " 切分）
-    authors = title = ""
-    if tag_match:
-        before = core[: tag_match.start()].strip()
-        authors, _, title = before.partition(". ")
-        authors, title = authors.strip(), title.strip()
-        if not authors:
-            issues.append(("MEDIUM", "作者字段为空"))
+    if type_mark is None:
+        issues.append((HIGH, "缺类型标记，著录里没有 [J]、[M] 这类类型标记，请补上"))
+    if year is None:
+        issues.append((HIGH, "缺年份，著录里找不到 1900 到 2099 之间的年份，请补上出版年份"))
+    elif year > this_year + 1:
+        issues.append((HIGH, f"年份越界，{year} 晚于 {this_year + 1}（今年加一），请核对年份"))
+    pending = PENDING_RE.findall(raw)
+    if pending:
+        issues.append((HIGH, f"带未核对标记，{'、'.join(pending)}，请核对后删掉标记"))
+    if mark:
+        if not author:
+            issues.append((MEDIUM, "作者为空，类型标记前面没有作者，请补上"))
         if not title:
-            issues.append(("MEDIUM", "题名字段为空"))
-
-    # DOI（任意位置提取 + 格式校验）
-    doi = extract_doi(core)
-    if doi and not _DOI_FORMAT_PAT.match(doi):
-        issues.append(("HIGH", f"DOI 格式错误: {doi}"))
-
-    # AI 自承认未核实标记检测：方括号内出现"待人工核验/待补充/待确认/待完善"等
-    # 短语 → 整条按 HIGH 格式错误处理（等同缺少年份/标签），hard fail 阻断 build
-    _UNVERIFIED_MARKERS = re.compile(
-        r"\[待人工核验[^\]]*\]|" r"\[待补充[^\]]*\]|" r"\[待确认[^\]]*\]|" r"\[待完善[^\]]*\]"
-    )
-    unverified = _UNVERIFIED_MARKERS.findall(body)
-    if unverified:
-        issues.append(("HIGH", f"含 AI 自承认未核实标记: {'; '.join(unverified)}"))
-
-    return {
-        "num": num, "raw": body, "normalized": text, "core": core,
-        "type": tag, "year": year, "authors": authors, "title": title, "doi": doi,
-    }, issues
+            issues.append((MEDIUM, "题名为空，没能切出题名（作者和题名之间应是句点加空格），请检查"))
+    return Format(type_mark, year, author, title, doi, issues)
 
 
-def check_existence(fields: dict, timeout: int) -> dict:
-    """Check B：分层存在性验证。返回 {status, evidence, action}。"""
-    tag = fields["type"]
-    # Tier 4：标准/政策/网络资源 → 跳过
-    if tag in _NON_DB_TYPES:
-        return {"status": S_SKIP, "evidence": "标准/政策/网络资源，设计上不可库验",
-                "action": "核实原始发布渠道（政府网站等）"}
-
-    title, year, doi = fields["title"], fields["year"], fields["doi"]
-
-    # Tier 1：带 DOI → Crossref DOI 查询 + 题名交叉验证
-    if doi:
-        try:
-            r = query_crossref_doi(doi, title)
-        except ApiUnavailable as e:
-            return {"status": S_OFFLINE, "evidence": f"查询失败: {e}", "action": ""}
-        if not r["resolved"]:
-            return {"status": S_SUSPECT, "evidence": f"DOI {doi} 不存在（Crossref 404）",
-                    "action": "高度疑似编造，请核实"}
-        if r["title_match"]:
-            return {"status": S_VERIFIED, "evidence": "Crossref DOI 命中 + 题名匹配", "action": ""}
-        return {"status": S_MISMATCH,
-                "evidence": f"DOI 真实但题名不符（库中: {r['db_title'][:40] if r['db_title'] else '?'}）",
-                "action": "疑似张冠李戴/缝合，请核实"}
-
-    # 无 DOI：题名搜索（Tier 2 英文 / Tier 3 中文）
-    if not title:
-        return {"status": S_MANUAL, "evidence": "无法提取题名", "action": "人工核实"}
-    is_en = bool(re.match(r"^[A-Za-z]", title))
-    try:
-        r = query_openalex_title(title, year)
-    except ApiUnavailable as e:
-        return {"status": S_OFFLINE, "evidence": f"查询失败: {e}", "action": ""}
-    if r["hit"]:
-        tier = "Tier2 英文" if is_en else "Tier3 中文核心刊"
-        return {"status": S_VERIFIED, "evidence": f"OpenAlex 题名命中（{tier}）", "action": ""}
-    # 未命中
-    if is_en:
-        return {"status": S_MANUAL, "evidence": "OpenAlex 未收录该英文文献", "action": "建议 Google Scholar 核实"}
-    return {"status": S_MANUAL, "evidence": "OpenAlex 未收录该中文期刊",
-            "action": f"建议知网/万方检索: 题名=\"{title[:30]}\""}
+# ---------------------------------------------------------------- 存在性检查
 
 
-def run_check_b(parsed: list[dict], timeout: int, max_parallel: int) -> dict[int, dict]:
-    """并发跑 Check B。返回 {num: result}。"""
-    results: dict[int, dict] = {}
-    todo = [f for f in parsed]  # 全部尝试（含 Tier 4，函数内自行跳过）
-    with ThreadPoolExecutor(max_workers=max_parallel) as pool:
-        future_map = {pool.submit(check_existence, f, timeout): f["num"] for f in todo}
-        for fut in as_completed(future_map):
-            num = future_map[fut]
-            try:
-                results[num] = fut.result()
-            except Exception as e:  # noqa: BLE001 — 兜底：任何未预期错误降级为人工核实
-                results[num] = {"status": S_MANUAL, "evidence": f"验证异常: {e}", "action": "人工核实"}
-    return results
-
-
-def main() -> None:
-    # Windows 控制台默认 gbk，emoji 会触发 UnicodeEncodeError；强制 utf-8 输出
-    try:
-        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-        sys.stderr.reconfigure(encoding="utf-8", errors="replace")
-    except AttributeError:
-        pass  # Python <3.7 或 stdout 已重定向到文件
-    parser = argparse.ArgumentParser(description="参考文献验证（检测 AI 编造文献）")
-    parser.add_argument("--input", required=True, type=Path, help="Markdown 论文文件")
-    parser.add_argument("--offline", action="store_true", help="仅格式校验，跳过存在性验证")
-    parser.add_argument("--json", action="store_true", help="JSON 输出")
-    parser.add_argument("--timeout", type=int, default=8, help="单次请求超时秒数")
-    parser.add_argument("--max-parallel", type=int, default=3, help="并发查询数")
-    args = parser.parse_args()
-
-    md_text = args.input.read_text(encoding="utf-8")
-
-    # 编号检查（informational，不阻断）
-    numbering = check_numbering(md_text)
-    numbering_issues = len(numbering["missing_refs"]) + len(numbering["uncited_refs"])
-
-    # 提取参考文献
-    refs = extract_references_section(md_text)
-    if not refs:
-        print("✗ 未找到参考文献节（# 参考文献）")
-        sys.exit(1)
-
-    # Check A：格式解析（离线确定性）
-    parsed: list[dict] = []
-    format_issues: dict[int, list] = {}
-    for num, body in refs:
-        fields, issues = parse_reference(num, body)
-        parsed.append(fields)
-        format_issues[num] = issues
-
-    # Check B：存在性验证（除非 --offline）
-    existence: dict[int, dict] = {}
-    ran_online = not args.offline  # 是否尝试了在线验证
-    if ran_online:
-        existence = run_check_b(parsed, args.timeout, args.max_parallel)
-
-    # 汇总状态：Check A HIGH 错误优先于 Check B
-    final: list[dict] = []
-    counts: dict[str, int] = {}
-    for f in parsed:
-        num = f["num"]
-        entry = {"num": num, "raw": f["raw"], "type": f["type"], "year": f["year"],
-                 "doi": f["doi"], "format_issues": format_issues[num]}
-        high = [msg for lvl, msg in format_issues[num] if lvl == "HIGH"]
-        if high:
-            entry["status"] = S_FORMAT_ERR
-            entry["evidence"] = high[0]
-            entry["action"] = ""
-        elif ran_online and num in existence:
-            entry.update(existence[num])
-        else:
-            # 仅 args.offline 到此：格式通过，未做存在性验证
-            entry["status"] = S_FORMAT_OK
-            entry["evidence"] = "格式通过（离线模式未验证存在性）"
-            entry["action"] = ""
-        counts[entry["status"]] = counts.get(entry["status"], 0) + 1
-        final.append(entry)
-
-    # 退码：HIGH 格式错误 或 疑似编造(DOI 404) 或 DOI_MISMATCH → 1
-    hard_fail = (counts.get(S_FORMAT_ERR, 0) + counts.get(S_SUSPECT, 0)
-                 + counts.get(S_MISMATCH, 0))
-
-    # ===== 输出 =====
-    if args.json:
-        output = {
-            "input": str(args.input),
-            "offline": args.offline or not ran_online,
-            "numbering_issues": numbering_issues,
-            "total": len(parsed),
-            "counts": counts,
-            "hard_fail": hard_fail,
-            "references": sorted(final, key=lambda e: e["num"]),
-        }
-        print(json.dumps(output, ensure_ascii=False, indent=2))
-        sys.exit(1 if hard_fail > 0 else 0)
+def manual_by_title(fmt: Format) -> tuple[str, str, str]:
+    # 题名搜不到：英文文献和中文文献给不同的核对渠道。
+    first = fmt.title[:1]
+    if first.isascii() and first.isalpha():
+        evidence = "按题名在 OpenAlex 没搜到；搜不到不等于不存在"
+        action = f"请用 Google Scholar 等学术搜索引擎按题名核对：{head(fmt.title, 30)}"
     else:
-        if numbering_issues:
-            print(f"⚠ 编号检查: 缺失{len(numbering['missing_refs'])} 未引用{len(numbering['uncited_refs'])}"
-                  f"（不阻断，详见 validate_citations.py）")
-        print()
-        print("参考文献验证报告")
-        print("═" * 60)
-        if ran_online:
-            machinable = len(parsed) - counts.get(S_SKIP, 0)
-            pct = (machinable / len(parsed) * 100) if parsed else 0
-            verified_n = counts.get(S_VERIFIED, 0)
-            suspicious = counts.get(S_SUSPECT, 0) + counts.get(S_MISMATCH, 0)
-            manual = counts.get(S_MANUAL, 0) + counts.get(S_OFFLINE, 0)
-            print(f"本次可机器核实: {machinable}/{len(parsed)} ({pct:.0f}%)  "
-                  f"| 已核实 {verified_n} | 存疑(疑似编造) {suspicious} "
-                  f"| 需人工核实 {manual} | 跳过 {counts.get(S_SKIP, 0)}")
-        else:
-            print(f"离线/格式模式: 共 {len(parsed)} 条，格式错误 {counts.get(S_FORMAT_ERR, 0)} 个")
-        print("═" * 60)
-        for e in sorted(final, key=lambda x: x["num"]):
-            emoji = _EMOJI.get(e["status"], "?")
-            label = {"verified": "VERIFIED", "suspect": "NOT FOUND",
-                     "mismatch": "DOI_MISMATCH", "manual": "需人工核实",
-                     "skip": "跳过（标准/政策/网络资源）", "offline": "需人工核实(网络不可达)",
-                     "format_error": "格式错误", "format_ok": "格式通过"}.get(
-                e["status"], e["status"])
-            raw_short = e["raw"][:48] + ("…" if len(e["raw"]) > 48 else "")
-            print(f"\n[{e['num']}] {raw_short}")
-            print(f"    {emoji} {label}")
-            if e.get("evidence"):
-                print(f"    → {e['evidence']}")
-            if e.get("action"):
-                print(f"    → {e['action']}")
-            meds = [m for lvl, m in e["format_issues"] if lvl != "HIGH"]
-            if meds:
-                print(f"    (格式提醒: {'; '.join(meds)})")
-        print("═" * 60)
-        if ran_online and counts.get(S_OFFLINE, 0) > 0:
-            print("⚠ 部分查询网络不可达，相应文献已降级为人工核实。")
+        evidence = "按题名在 OpenAlex 没搜到；中文文献收录不全，搜不到不等于不存在"
+        action = f"请到知网、万方等中文期刊数据库按题名检索核对：{head(fmt.title, 30)}"
+    return "manual", evidence, action
 
-    if hard_fail > 0:
-        print(f"\n✗ 发现 {hard_fail} 个需处理问题（格式错误/疑似编造/题名不符）")
-        sys.exit(1)
-    print("\n✓ 验证完成（需人工核实的中文文献不阻断）")
+
+def decide(fmt: Format, timeout: float) -> tuple[str, str, str]:
+    # 只做判定和发查询；异常由 check_existence 接住。
+    if fmt.type_mark in SKIP_TYPES:
+        return (
+            "skip",
+            f"类型 [{fmt.type_mark}] 是标准、报告、网页一类，不进学术数据库，没查库",
+            "请到原始发布渠道核对",
+        )
+    if fmt.doi:
+        result = _academic_db.query_crossref_doi(fmt.doi, fmt.title, timeout=timeout)
+        if not result["resolved"]:
+            return (
+                "suspect",
+                f"DOI {fmt.doi} 在 Crossref 未注册，高度疑似编造",
+                "请核对 DOI；确实查不到就删掉这条，或换成真实文献",
+            )
+        if result["title_match"]:
+            return (
+                "verified",
+                f"DOI {fmt.doi} 在 Crossref 已注册，库中题名与著录题名一致",
+                "",
+            )
+        db_title = clip(result.get("db_title"), 40) or "库里没有登记题名"
+        if fmt.title:
+            return (
+                "mismatch",
+                f"DOI {fmt.doi} 在 Crossref 已注册，但库中题名《{db_title}》与著录题名不一致，"
+                "高度疑似张冠李戴",
+                "请核对 DOI 指向的是不是这篇文献；不是就改正 DOI 或题名",
+            )
+        return (
+            "mismatch",
+            f"DOI {fmt.doi} 在 Crossref 已注册，但著录里没切出题名、没法比对"
+            f"（库中题名《{db_title}》），疑似张冠李戴",
+            "请对照库中题名修正著录，再重新校验",
+        )
+    if not fmt.title:
+        return (
+            "manual",
+            "没有 DOI，也没能从著录里取出题名，没法查库",
+            "请人工核对，并把题名补进著录",
+        )
+    result = _academic_db.query_openalex_title(fmt.title, fmt.year, timeout=timeout)
+    if result["hit"]:
+        return "verified", f"按题名在 OpenAlex 搜到《{clip(result.get('db_title'), 40)}》", ""
+    return manual_by_title(fmt)
+
+
+def check_existence(fmt: Format, timeout: float) -> tuple[str, str, str]:
+    try:
+        return decide(fmt, timeout)
+    except _academic_db.ApiUnavailable as exc:
+        reason = hide_urls(exc) or "原因未说明"
+        return (
+            "offline",
+            f"这次没问成（{reason}），没能核实",
+            "请稍后重新运行；等不及就先人工核对",
+        )
+    except BaseException as exc:
+        # 退出和中断归主线程管；工作线程里冒出来的任何异常都只算这一条出错。
+        return (
+            "manual",
+            f"查库时出错（{describe(exc)}），没能核实",
+            "请人工核对这条文献",
+        )
+
+
+# ---------------------------------------------------------------- 串起来
+
+
+def examine(num: int, raw: str, this_year: int, offline: bool, timeout: float) -> Reference:
+    """查一条文献：格式检查 → 定状态；没有阻断问题且在线时再查库。"""
+    try:
+        fmt = check_format(num, raw, this_year)
+    except Exception as exc:
+        evidence = f"检查著录时出错（{describe(exc)}），没能核实"
+        return Reference(num, raw, None, "manual", evidence, "请人工核对这条文献")
+    if fmt.blocked:
+        return Reference(num, raw, fmt, "format_error", fmt.issues[0][1], "")
+    if offline:
+        return Reference(num, raw, fmt, "format_ok", "格式没有阻断问题；这次离线运行，没查存在性", "")
+    status, evidence, action = check_existence(fmt, timeout)
+    return Reference(num, raw, fmt, status, evidence, action)
+
+
+def query_all(
+    entries: list[tuple[int, str]], this_year: int, timeout: float, max_parallel: int
+) -> list[Reference]:
+    # 线程池并发查库；单条的异常都在 examine 里接住，这里拿到的永远是一条条结果。
+    with ThreadPoolExecutor(max_workers=max_parallel) as pool:
+        futures = [
+            pool.submit(examine, num, raw, this_year, False, timeout) for num, raw in entries
+        ]
+        return [future.result() for future in futures]
+
+
+def check_numbering(md_text: str, quiet: bool) -> tuple[list[int], list[int]]:
+    try:
+        result = validate_citations.validate(md_text)
+        return list(result["missing_refs"]), list(result["uncited_refs"])
+    except Exception as exc:
+        # 编号检查只供参考，坏了也不该拖垮整次校验。
+        if not quiet:
+            print(f"引文编号检查没能完成（{describe(exc)}）", file=sys.stderr)
+        return [], []
+
+
+def group(total_name: str, parts: list[tuple[str, int]]) -> str:
+    # 合计为 0 只写合计；不为 0 时把分项也写出来。
+    total = sum(count for _, count in parts)
+    if total == 0:
+        return f"{total_name} 0"
+    detail = "，".join(f"{name} {count}" for name, count in parts)
+    return f"{total_name} {total}（{detail}）"
+
+
+def summarize(report: dict) -> str:
+    counts = Counter(report["counts"])  # 没出现过的状态按 0 计
+    parts = [f"共 {report['total']} 条"]
+    if report["offline"]:
+        parts += [f"格式错误 {counts['format_error']}", f"格式通过 {counts['format_ok']}"]
+    else:
+        fabricated = [("DOI 不存在", counts["suspect"]), ("DOI 与题名不符", counts["mismatch"])]
+        pending = [("需人工核实", counts["manual"]), ("接口不可用", counts["offline"])]
+        parts += [
+            f"可核实 {report['total'] - counts['skip']} 条",
+            f"已核实 {counts['verified']}",
+            group("疑似编造", fabricated),
+            group("需人工核实", pending),
+            f"跳过 {counts['skip']}",
+            f"格式错误 {counts['format_error']}",
+        ]
+    return "汇总：" + "，".join(parts) + "。"
+
+
+def conclude(report: dict) -> str:
+    if not report["hard_fail"]:
+        return "结论：没有必须处理的问题。"
+    counts = report["counts"]
+    bits = [
+        f"{STATUS_LABELS[status]} {counts[status]}"
+        for status in MUST_FIX
+        if counts.get(status)
+    ]
+    numbers = " ".join(
+        f"[{ref['num']}]" for ref in report["references"] if ref["status"] in MUST_FIX
+    )
+    return f"结论：有 {report['hard_fail']} 条必须处理（{'，'.join(bits)}）：{numbers}。"
+
+
+def render_text(report: dict, missing: list[int], uncited: list[int]) -> str:
+    mode = "仅格式检查（离线）" if report["offline"] else "格式检查 + 存在性检查（联网）"
+    lines = [f"文件：{report['input']}", f"模式：{mode}"]
+    if report["numbering_issues"]:
+        lines.append(
+            f"引文编号提示：正文引了但文献表里没有 {len(missing)} 条，文献表里有但正文没引 "
+            f"{len(uncited)} 条；只供参考，不影响结论。"
+        )
+    lines.append("-" * 72)
+    for ref in report["references"]:
+        flag = "!! " if ref["status"] in MUST_FIX else "   "
+        lines.append(f"{flag}[{ref['num']}] {clip(ref['raw'], 100)}")
+        lines.append(f"    {STATUS_LABELS[ref['status']]}：{ref['evidence']}")
+        if ref["action"]:
+            lines.append(f"        下一步：{ref['action']}")
+        highs = [text for tier, text in ref["format_issues"] if tier == HIGH]
+        for text in highs[1:]:
+            lines.append(f"        另有：{text}")
+        for tier, text in ref["format_issues"]:
+            if tier == MEDIUM:
+                lines.append(f"        提醒：{text}")
+    lines.append("-" * 72)
+    lines.append(summarize(report))
+    offline_numbers = [
+        f"[{ref['num']}]" for ref in report["references"] if ref["status"] == "offline"
+    ]
+    if offline_numbers:
+        lines.append(
+            f"注意：{' '.join(offline_numbers)} 共 {len(offline_numbers)} 条因接口不可用没能核实，"
+            "不能算通过；请稍后重新运行，或先人工核对。"
+        )
+    lines.append(conclude(report))
+    return "\n".join(lines)
+
+
+def run(argv: list[str] | None = None) -> int:
+    relax_streams()
+    args = parse_args(argv)
+    md_text = read_paper(args.input)
+    section = find_section_lines(md_text)
+    if section is None:
+        raise Bail(1, f"没找到标题文字为“参考文献”的 Markdown 标题：{args.input}")
+    entries = parse_entries(section)
+    if not entries:
+        raise Bail(1, f"“参考文献”一节里没有形如“[1] 正文”的条目：{args.input}")
+
+    missing, uncited = check_numbering(md_text, quiet=args.json)
+    this_year = date.today().year
+    if args.offline:
+        refs = [examine(num, raw, this_year, True, args.timeout) for num, raw in entries]
+    else:
+        refs = query_all(entries, this_year, args.timeout, args.max_parallel)
+
+    counts = Counter(ref.status for ref in refs)
+    report = {
+        "input": args.input,
+        "offline": args.offline,
+        "numbering_issues": len(missing) + len(uncited),
+        "total": len(refs),
+        "counts": {status: counts[status] for status in STATUS_LABELS if counts.get(status)},
+        "hard_fail": sum(counts[status] for status in MUST_FIX),
+        "references": [ref.to_dict() for ref in refs],
+    }
+    if args.json:
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+    else:
+        print(render_text(report, missing, uncited))
+    return 1 if report["hard_fail"] else 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    try:
+        return run(argv)
+    except Bail as exc:
+        print(exc.message, file=sys.stderr)
+        return exc.code
+    except SystemExit:
+        raise  # 只有 argparse 的 --help（0）和参数错误（2）会走到这里
+    except KeyboardInterrupt:
+        print("校验被中断，没有完成", file=sys.stderr)
+        return 2
+    except BaseException as exc:  # 规格要求任何路径都只能以 0、1、2 退出
+        print(f"校验没能完成（{describe(exc)}）", file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

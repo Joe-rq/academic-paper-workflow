@@ -22,7 +22,7 @@
 | | 文件数 | 字符数 | 自然语言共有串 | 最长一条 | 有 10 字符以上共有串的文件 |
 |---|---|---|---|---|---|
 | 改造前（2026-11-30 的 master） | 87 | 22.6 万 | 369 条，3325 字符 | 111 字符 | 23 个 |
-| 当前 | 84 | 39.5 万 | 389 条，2626 字符 | 49 字符 | 9 个 |
+| 当前 | 84 | 40.4 万 | 391 条，2629 字符 | 49 字符 | 8 个 |
 
 逐字对照对英文上游几乎没有分辨力：本仓库对英文上游是先译成中文再改写的，检索指南与三份分节指南在改造前的最长命中也只有 6 到 8 个字符。它在这里管两件事：兜住中文上游（aias）的照搬，以及确认重写之后没有重新带进原文。英文上游靠下面的“人工对照”和“重写”。
 
@@ -30,13 +30,13 @@
 
 当前剩下的命中分三类，都不是表达：
 
-- 命令行参数与打印语句的惯用写法（`init_research.py`、`init_project.py`、`seed_paper.py`、`verify_references.py`）；
+- 命令行参数与打印语句的惯用写法（`init_research.py`、`init_project.py`、`seed_paper.py`）；
 - 骨架：表格线、代码块的围栏、小标题、示例的开头（`research-gates.md`、`prereg-template.md`、`report-template.md`、`README.md`）；
 - 名字：一份期刊启事的题名（`ai-pattern-detection.md`）。
 
-10 字符以下的命中是几个字的通用片段、被点名的套话、角色名和术语。命中的条数没有比改造前少，是因为仓库长了七成：新写的指南、这份说明和工作记录都要提到上游的名字和被替换掉的说法。变的是长短。
+10 字符以下的命中是几个字的通用片段、被点名的套话、角色名和术语。命中的条数没有比改造前少，是因为仓库长了近八成：新写的指南、这份说明和工作记录都要提到上游的名字和被替换掉的说法。变的是长短。
 
-工具另报一类命中：汉字不足 3 个、含 10 个以上字母的串。上表只统计自然语言，这一类补记在这里。改造前 2054 条，最长 136 字符；当前 3460 条，最长 124 字符。当前达到 20 个字符的串去重后有 463 条，逐条看过，是四样东西：Python 的样板（`import` 块、`argparse` 的开头、算哈希和退出的几行）、接口地址与安装命令、文献和标准的英文题名、机构和期刊的英文名。都不是表达，没有改。脚本里自己起的函数名、类名和常量名另按整词对过：与上游相同的只有按用途起的名字。
+工具另报一类命中：汉字不足 3 个、含 10 个以上字母的串。上表只统计自然语言，这一类补记在这里。改造前 2054 条，最长 136 字符；当前 3549 条，最长 124 字符。当前达到 20 个字符的串去重后有 491 条，逐条看过，是四样东西：Python 的样板（`import` 块、`argparse` 的开头、算哈希和退出的几行）、接口地址与安装命令、文献和标准的英文题名、机构和期刊的英文名。都不是表达，没有改。脚本里自己起的函数名、类名和常量名另按整词对过：与上游相同的只有按用途起的名字。
 
 有一处要单独记下。证据审计的三个结论名 `SUPPORTED`、`UNSUPPORTED`、`CONTRADICTED`，与 academic-research-skills 一个核查代理的判定词相同：那边也有 `UNSUPPORTED` 和 `CONTRADICTED`，第三个词是 `HOLDS`；它的评审记录里三个词与本仓库相同。本仓库改造前就用这三个词。是沿用的还是各自起的，无法确认。
 
@@ -91,7 +91,7 @@
 | 文献研究里的三类缺口：证据、方法、理论 | academic-research-skills | 另加矛盾、概念两类 |
 | AI 腔识别指向的一部分语言现象（对举、凑数并列、万能开头） | Humanizer-zh | 五层 21 条，全部另写 |
 | 研究以假设为工作单位；判据开跑前冻结并校验哈希 | aias-rd、aias-meta | `research/hNNN-<slug>/`、`prereg.lock.json`、研究账本 |
-| 参考文献核验的状态划分与存在性核验逻辑 | academic-research-skills | `verify_references.py` 的代码自写，没有改 |
+| 参考文献核验的状态划分与存在性核验逻辑 | academic-research-skills | `verify_references.py` 已按行为规格重写，代码是写手自己的；规格照旧稿的行为写，功能层面的对应没有变 |
 | 质量自评表的形式：五个维度各 10 分，分四档结论 | academic-research-skills、codex-claude-academic-skills | 维度名与分档线另定；不乘权重、不算总分，按得分最低的维度定结论，见第五节 |
 
 ## 五、逐文件台账
@@ -137,8 +137,8 @@
 
 | 文件 | 最初的来源 | 改造前 | 现在 |
 |---|---|---|---|
-| `scripts/_academic_db.py` | academic-research-skills（CC BY-NC 4.0） | 改写：查询与重试一段对应上游的客户端脚本 | 由没见过上游的写手按行为规格重写；参考文献归一化的两个函数是原创，逐字保留；公开名与返回结构不变 |
-| `scripts/verify_references.py` | academic-research-skills（CC BY-NC 4.0） | 代码自写；设计论点、状态划分、存在性核验的分支逻辑在功能层面与上游对应 | 没有改 |
+| `scripts/_academic_db.py` | academic-research-skills（CC BY-NC 4.0） | 改写：查询与重试一段对应上游的客户端脚本 | 由没见过上游的写手按行为规格重写；参考文献归一化的两个函数是原创，逐字保留；公开名与返回结构不变。之后两处小改：传输层的私有函数改名为 `_http_get_json`，两个查询函数加可选的 `timeout` 参数 |
+| `scripts/verify_references.py` | academic-research-skills（CC BY-NC 4.0） | 代码自写；设计论点、状态划分、存在性核验的分支逻辑在功能层面与上游对应 | 由没见过上游与旧稿的写手按行为规格重写。命令行、状态标识、JSON 的键、退出码的含义不变；修了几处旧行为，文本报告重排，见 `implementation-notes.md` 批次 7 |
 | `scripts/validate_citations.py`、`build_docx.py`、`init_project.py`、`archive_version.py` | 无 | 原创 | 没有改 |
 | `tests/`、`.github/workflows/ci.yml`、`pyproject.toml` | 无 | 原创 | 两个冒烟随改名同步；`pyproject.toml` 只升了版本号；其余没有改 |
 | `scripts/build_academic_docx.py`、`build_crossrefs.py` | codex-claude-academic-skills（MIT） | 只有 OOXML 元素名与 Word 功能这类事实对应 | 没有改 |

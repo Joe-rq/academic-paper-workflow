@@ -229,13 +229,16 @@ def _first_title(message: object) -> str | None:
     return first if isinstance(first, str) and first.strip() else None
 
 
-def query_crossref_doi(doi: str, title: str | None) -> dict:
+def query_crossref_doi(
+    doi: str, title: str | None, timeout: float | None = None
+) -> dict:
     """按 DOI 查 Crossref，返回 resolved / title_match / db_title 三个键。
 
     resolved=False 表示 DOI 未注册；resolved=True 时 db_title 是库中第一个题名
     （没有则 None），title_match 表示库中题名和传入的 title 算不算同一个题名。
     title 为 None 或空串时 title_match 为 False，db_title 照常返回。
     接口不可用时 ApiUnavailable 原样向外传播，由调用方归为"接口不可用"。
+    timeout 是单次请求的超时秒数；不传时用传输层的默认超时。
     """
     unresolved = {"resolved": False, "title_match": False, "db_title": None}
     # 空 DOI 不发请求：/works/ 后面什么都没有时打到的是 Crossref 的列表接口，
@@ -248,7 +251,7 @@ def query_crossref_doi(doi: str, title: str | None) -> dict:
     mailto = os.environ.get("CROSSREF_MAILTO", "").strip()
     if "@" in mailto:
         url += "?" + urllib.parse.urlencode({"mailto": mailto})
-    data = _fetch_json(url)
+    data = _http_get_json(url) if timeout is None else _http_get_json(url, timeout)
     # 404 时传输层返回空对象，即 DOI 未注册。
     if not isinstance(data, dict) or not data:
         return unresolved
@@ -283,13 +286,16 @@ def _pick_candidate(results: object, title: str, year: int | None) -> str | None
     return best_title
 
 
-def query_openalex_title(title: str | None, year: int | None = None) -> dict:
+def query_openalex_title(
+    title: str | None, year: int | None = None, timeout: float | None = None
+) -> dict:
     """按题名搜 OpenAlex，返回 hit 与 db_title 两个键。
 
     候选里题名相似度达标的才参与挑选；得分是相似度加年份加成（候选年份与 year
     相同加 0.05），得分相同取在结果里先出现的。hit=True 时 db_title 是该候选
     题名的原文。题名为 None 或空串时不发请求，直接返回未命中。
     接口不可用时 ApiUnavailable 原样向外传播。
+    timeout 是单次请求的超时秒数；不传时用传输层的默认超时。
     """
     miss = {"hit": False, "db_title": None}
     if not title:
@@ -309,7 +315,7 @@ def query_openalex_title(title: str | None, year: int | None = None) -> dict:
     if api_key:
         params["api_key"] = api_key
     url = _OPENALEX_WORKS_URL + "?" + urllib.parse.urlencode(params)
-    data = _fetch_json(url)
+    data = _http_get_json(url) if timeout is None else _http_get_json(url, timeout)
     results = data.get("results") if isinstance(data, dict) else None
     db_title = _pick_candidate(results, title, year)
     if db_title is None:
@@ -379,7 +385,7 @@ def _is_transient(status: int) -> bool:
     return status == 429 or 500 <= status < 600
 
 
-def _fetch_json(url: str, timeout: float = 8.0) -> dict:
+def _http_get_json(url: str, timeout: float = 8.0) -> dict:
     """GET 一个返回 JSON 对象的地址，返回解析后的 dict。本模块唯一的出网点。
 
     - 404 返回空对象：调用方把它当作"没查到"，这不是错误。
