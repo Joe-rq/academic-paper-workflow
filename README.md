@@ -50,9 +50,10 @@ uv sync --locked --extra dev
 uv run ruff check .
 uv run python tests/smoke_research_workflow.py
 uv run python tests/smoke_paper_workflow.py
+uv run python tests/test_verify_references.py
 ```
 
-CI（GitHub Actions）在 push / PR 时跑同样的 lint 与两个端到端冒烟；不联网、不构建 docx。
+CI（GitHub Actions）在 push / PR 时跑同样的 lint、两个端到端冒烟和一组单元测试；不联网、不构建 docx。
 
 来源对照 `tools/check_provenance.py` 依赖上游克隆，只在本机跑，不进 CI；用法见 `docs/provenance.md`。
 
@@ -87,7 +88,7 @@ hNNN + sNNN ──ledger.json──→ papers/<slug>/ → paper-workflow（10 �
 
 ```
 academic-paper-workflow/
-├── .github/workflows/ci.yml        # lint + 端到端冒烟
+├── .github/workflows/ci.yml        # lint + 端到端冒烟 + 单元测试
 ├── .claude/skills/
 │   ├── research-workflow/          # 科研项目编排器（研究简报→假设→研究记录→账本→论文）
 │   │   ├── SKILL.md
@@ -110,7 +111,7 @@ academic-paper-workflow/
 │   ├── journal-paper/              # 期刊论文
 │   ├── thesis/                     # 毕业论文
 │   └── essay/                      # 征文
-├── tests/                          # smoke_research_workflow.py / smoke_paper_workflow.py
+├── tests/                          # smoke_research_workflow.py / smoke_paper_workflow.py / test_verify_references.py
 └── docs/                           # 文档
 ```
 

@@ -39,6 +39,7 @@ uv run ruff check .            # lint（CI 同款）
 uv run ruff format .           # 格式化
 uv run python tests/smoke_research_workflow.py   # 研究环端到端冒烟（CI 同款）
 uv run python tests/smoke_paper_workflow.py      # 论文 init / 引文校验冒烟（CI 同款）
+uv run python tests/test_verify_references.py   # verify_references.py 的单元测试（CI 同款，不联网）
 uv run python tools/check_provenance.py --upstream <上游目录> [--upstream <上游目录> ...]   # 来源对照（依赖上游克隆，不进 CI；用法见文件头）
 
 # 跑单个脚本：脚本自身目录会自动进 sys.path，裸 import _academic_db / validate_citations 可用
@@ -51,7 +52,7 @@ uv run python .claude/skills/paper-workflow/scripts/verify_references.py --input
 cd templates/journal-paper/slides && npm install && node compile.js
 ```
 
-**无单元测试套件**。CI（`.github/workflows/ci.yml`）跑两件事：全仓 `ruff check .` + 两个端到端冒烟——`tests/smoke_research_workflow.py`（init→hypo→freeze→study→conclude→check→seed→账本篡改检测）与 `tests/smoke_paper_workflow.py`（init→最小论文→validate→verify --offline）。改脚本时先让这两个冒烟通过；再带真实/示例 `paper.md` 做补充验证。
+只有一组单元测试：`tests/test_verify_references.py`（`verify_references.py` 的，数据库用替身、不联网）。CI（`.github/workflows/ci.yml`）跑三样：全仓 `ruff check .`、两个端到端冒烟——`tests/smoke_research_workflow.py`（init→hypo→freeze→study→conclude→check→seed→账本篡改检测）与 `tests/smoke_paper_workflow.py`（init→最小论文→validate→verify --offline）——和这组单元测试。改脚本时先让这些通过；再带真实/示例 `paper.md` 做补充验证。改 `verify_references.py` 的行为时同步改它的测试。
 
 ### 科研项目（终端用户，研究优先）
 
