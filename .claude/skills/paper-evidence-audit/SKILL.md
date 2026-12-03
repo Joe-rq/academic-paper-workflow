@@ -19,7 +19,7 @@ version: 2.0.0
 本项目已有三道质量关，但没有一道查「论文里的话有没有证据支撑」：
 
 1. `evidence-labeling.md` 是**标注规范**，不是审计执行——T3/T4 是否清理干净，全靠人肉自觉。
-2. `verify_references.py` 只查参考文献**是否真实存在、格式是否合规**；它明确不判断「这篇文献是否支持正文那句话」。
+2. `verify_references.py` 只查参考文献**是否真实存在、格式是否合规、有没有撤稿**；它明确不判断「这篇文献是否支持正文那句话」。
 3. `/paper-review-team` 评的是**质量**（创新性、方法、论证），不是**事实一致性**——评审人不会逐条核对 78.32 和结果表里的 78.23。
 
 本 skill 补这一层：把论文拆成**可核查的断言清单**，逐条对照项目内证据，输出 `PASS / FAIL / INCOMPLETE` 与结构化 findings。findings 交给 Stage 8 修，修完可重跑。流程构想受 SakanaAI/AI-Scientist-v3 的 `evidence_audit` 与 `paper_reference_gaps` 两份提示词启发（Apache-2.0）；流程编排、判定标准和报告格式由本项目撰写。
@@ -129,9 +129,9 @@ $AUDIT_DIR/（默认 output/audit/，可覆盖）
 
 | | `verify` | `audit`（本 skill） | `paper-review-team` |
 |---|---|---|---|
-| 查什么 | 参考文献是否真实存在、格式合规 | 论文断言是否被证据支持 | 论文质量与创新性 |
+| 查什么 | 参考文献是否真实存在、格式合规、是否已撤稿 | 论文断言是否被证据支持 | 论文质量与创新性 |
 | 输入 | $PAPER + 数据库 | $PAPER + 项目证据素材 | $PAPER + 写作意图 |
-| 典型输出 | 格式/存在性报告 | claims 表 + PASS/FAIL findings | 评审意见 + 修改路线图 |
+| 典型输出 | 格式/存在性/撤稿报告 | claims 表 + PASS/FAIL findings | 评审意见 + 修改路线图 |
 | 不做什么 | 不判断引用是否支持那句话 | 不评写作质量、不查文献真假 | 不逐条核对数字 |
 
 **推荐顺序**：`audit` → `review` → `revise` → 再 `audit`（确认修改没引入新的事实问题）→ `build`。

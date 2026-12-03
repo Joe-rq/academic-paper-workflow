@@ -2,7 +2,9 @@
 
 每条文献先做格式检查（不联网），再按情况做存在性检查（联网，请求全部经由同目录的
 _academic_db 模块发出）。库里查不到不等于文献不存在，只提示人工核对；能当作编造证据的
-只有“DOI 未注册”和“DOI 已注册但题名对不上”两种。
+只有“DOI 未注册”和“DOI 已注册但题名对不上”两种。DOI 与题名都对得上的，再查一次
+Crossref 有没有这篇的撤稿声明：已撤稿的算必须处理；著录里已写明“已撤稿”或“RETRACTED”
+的不算，只在报告里提示。
 
 用法：
   python verify_references.py --input paper.md            格式检查 + 存在性检查（联网）
@@ -10,8 +12,8 @@ _academic_db 模块发出）。库里查不到不等于文献不存在，只提�
   python verify_references.py --input paper.md --json      结果以 JSON 打印到标准输出
 
 退出码：0 通过（没有必须处理的问题，也没有因接口不可用没能核实的条目）；1 有必须处理的问题
-（格式错误、DOI 不存在、DOI 与题名不符）；3 没有必须处理的问题，但有因接口不可用没能核实的
-条目，不能算通过；2 参数或输入文件有问题。
+（格式错误、DOI 不存在、DOI 与题名不符、已撤稿）；3 没有必须处理的问题，但有因接口不可用
+没能核实的条目，不能算通过；2 参数或输入文件有问题。
 """
 
 import argparse
@@ -29,9 +31,11 @@ from typing import NoReturn
 import _academic_db
 import validate_citations
 
-# 八个状态标识和文本报告里的标签，别的程序和文档要认，不能改写。
+# 十个状态标识和文本报告里的标签，别的程序和文档要认，不能改写。
 STATUS_LABELS = {
     "verified": "已核实",
+    "retracted": "已撤稿",
+    "retracted_noted": "已撤稿（著录已注明）",
     "suspect": "DOI 不存在（疑似编造）",
     "mismatch": "DOI 与题名不符",
     "manual": "需人工核实",
@@ -40,7 +44,7 @@ STATUS_LABELS = {
     "format_error": "格式错误",
     "format_ok": "格式通过",
 }
-MUST_FIX = ("format_error", "suspect", "mismatch")
+MUST_FIX = ("format_error", "suspect", "mismatch", "retracted")
 # 这些类型的文献本来就不进学术数据库，查了也是白查。
 SKIP_TYPES = frozenset({"S", "Z", "R", "P", "A", "EB", "DB", "CP", "EB/OL", "DB/OL", "CP/OL"})
 HIGH, MEDIUM = "HIGH", "MEDIUM"
@@ -53,6 +57,9 @@ TYPE_MARK_RE = re.compile(r"\[([A-Z]+(?:/[A-Z]+)?)\]")
 # 年份前后不能挨着单词字符（字母、数字、下划线、汉字都算）。
 YEAR_RE = re.compile(r"(?<!\w)[0-9]{4}(?!\w)")
 PENDING_RE = re.compile(r"\[(?:待人工核验|待补充|待确认|待完善)[^\]]*\]")
+# 著录里写了这几个字，说明作者知道这篇文献已撤稿。英文只认全大写或首字母大写的写法：
+# 题名里小写的 retracted 是在谈论撤稿这件事，不是标注。
+RETRACTED_NOTE_RE = re.compile(r"RETRACTED|Retracted|撤稿")
 URL_RE = re.compile(r"https?://\S+")
 DIGITS_RE = re.compile(r"[0-9]+")
 
@@ -297,8 +304,8 @@ def manual_by_title(fmt: Format) -> tuple[str, str, str]:
     return "manual", evidence, action
 
 
-def decide(fmt: Format, timeout: float) -> tuple[str, str, str]:
-    # 只做判定和发查询；异常由 check_existence 接住。
+def decide(fmt: Format, noted: bool, timeout: float) -> tuple[str, str, str]:
+    # 只做判定和发查询；异常由 check_existence 接住。noted 是著录里有没有写明已撤稿。
     if fmt.type_mark in SKIP_TYPES:
         return (
             "skip",
@@ -314,10 +321,20 @@ def decide(fmt: Format, timeout: float) -> tuple[str, str, str]:
                 "请核对 DOI；确实查不到就删掉这条，或换成真实文献",
             )
         if result["title_match"]:
+            # 存在与题名都对上了，再看有没有撤稿声明：被撤稿的文献不查出来，等于放行。
+            base = f"DOI {fmt.doi} 在 Crossref 已注册，库中题名与著录题名一致"
+            updates = _academic_db.query_crossref_updates(fmt.doi, timeout=timeout)
+            retracted = updates["retracted"]
+            if not retracted:
+                return "verified", base, ""
+            notice = f"撤稿声明《{clip(updates['notice'], 60)}》"
+            if noted:
+                return "retracted_noted", f"{base}；这篇文献已撤稿（{notice}），著录里已注明", ""
             return (
-                "verified",
-                f"DOI {fmt.doi} 在 Crossref 已注册，库中题名与著录题名一致",
-                "",
+                "retracted",
+                f"{base}，但已有{notice}",
+                "请确认这条文献还要不要引：不引就删掉；确要引用（如为讨论撤稿本身），"
+                "在题名后面加注“（已撤稿）”后重新校验",
             )
         db_title = clip(result.get("db_title"), 40) or "库里没有登记题名"
         if not fmt.title:
@@ -346,9 +363,9 @@ def decide(fmt: Format, timeout: float) -> tuple[str, str, str]:
     return manual_by_title(fmt)
 
 
-def check_existence(fmt: Format, timeout: float) -> tuple[str, str, str]:
+def check_existence(fmt: Format, timeout: float, noted: bool) -> tuple[str, str, str]:
     try:
-        return decide(fmt, timeout)
+        return decide(fmt, noted, timeout)
     except _academic_db.ApiUnavailable as exc:
         reason = hide_urls(exc) or "原因未说明"
         return (
@@ -379,7 +396,8 @@ def examine(num: int, raw: str, this_year: int, offline: bool, timeout: float) -
         return Reference(num, raw, fmt, "format_error", fmt.issues[0][1], "")
     if offline:
         return Reference(num, raw, fmt, "format_ok", "格式没有阻断问题；这次离线运行，没查存在性", "")
-    status, evidence, action = check_existence(fmt, timeout)
+    noted = RETRACTED_NOTE_RE.search(raw) is not None
+    status, evidence, action = check_existence(fmt, timeout, noted)
     return Reference(num, raw, fmt, status, evidence, action)
 
 
@@ -421,10 +439,12 @@ def summarize(report: dict) -> str:
         parts += [f"格式错误 {counts['format_error']}", f"格式通过 {counts['format_ok']}"]
     else:
         fabricated = [("DOI 不存在", counts["suspect"]), ("DOI 与题名不符", counts["mismatch"])]
+        retracted = [("必须处理", counts["retracted"]), ("著录已注明", counts["retracted_noted"])]
         pending = [("需人工核实", counts["manual"]), ("接口不可用", counts["offline"])]
         parts += [
             f"可核实 {report['total'] - counts['skip']} 条",
             f"已核实 {counts['verified']}",
+            group("已撤稿", retracted),
             group("疑似编造", fabricated),
             group("需人工处理", pending),
             f"跳过 {counts['skip']}",

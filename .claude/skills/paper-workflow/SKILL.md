@@ -41,13 +41,13 @@ version: 2.0.0
 | `status` | 读 paper-config.json 显示当前阶段 |
 | `doctor` | 检查脚本/参考文档/可选外部依赖的完整性（清单见下） |
 | `validate` | 引文**编号**校验（快、离线，build 前置） |
-| `verify` | 参考文献**真实性**校验（格式 + 存在性，检测 AI 编造，评审用） |
+| `verify` | 参考文献**真实性**校验（格式 + 存在性 + 撤稿，检测 AI 编造，评审用） |
 | `audit` | 证据审计（断言↔证据，委托 `/paper-evidence-audit`；`audit refgap` 查引用缺口） |
 | `empirical` | 预注册支线（按 `references/prereg-template.md` 写预注册并冻结） |
 | `build-ppt` | 生成答辩 PPT（`slides/compile.js`） |
 | `watchdog` | 进度监控 + 对齐验证 |
 
-> **`validate` vs `verify`**：`validate`（`validate_citations.py`）查引文编号一致性；`verify`（`verify_references.py`）查参考文献真实性——Check A 格式合规（GB/T 7714 解析）+ Check B 存在性（Crossref/OpenAlex 在线核验）。中文无 DOI 文献无法机器完全检测，需人工知网核实。
+> **`validate` vs `verify`**：`validate`（`validate_citations.py`）查引文编号一致性；`verify`（`verify_references.py`）查参考文献真实性——Check A 格式合规（GB/T 7714 解析）+ Check B 存在性（Crossref/OpenAlex 在线核验）+ Check C 撤稿（查 Crossref 的更新记录：已撤稿算必须处理，著录里已写明“已撤稿”的不算，只提示）。中文无 DOI 文献无法机器完全检测，需人工知网核实。
 
 ## 各阶段执行要点
 
@@ -166,7 +166,7 @@ paper-config.json：
 | `build_docx.py` | md→docx 备选路径（委托可选的 md-to-docx，未装时退到 pandoc）；主路径是 `build_academic_docx.py` |
 | `build_crossrefs.py` | 引文交叉引用注入 |
 | `validate_citations.py` | 引文编号校验（validate） |
-| `verify_references.py` | 参考文献防伪造（verify） |
+| `verify_references.py` | 参考文献防伪造与撤稿检查（verify） |
 | `_academic_db.py` | 共享：Crossref/OpenAlex 查询、DOI 提取、题名相似度 + GB/T 7714 归一化 |
 | `archive_version.py` | Stage 10 归档 |
 

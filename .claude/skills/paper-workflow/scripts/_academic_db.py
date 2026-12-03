@@ -3,13 +3,14 @@
 调用方是参考文献真实性校验脚本。它对每条文献这样用本模块：
 
 1. 用 normalize_reference 把 GB/T 7714 文献整理成统一写法，再用 extract_doi 取 DOI；
-2. 有 DOI：调 query_crossref_doi，拿返回的 title_match 核对库中题名；
+2. 有 DOI：调 query_crossref_doi，拿返回的 title_match 核对库中题名；对得上的再调
+   query_crossref_updates，看这篇有没有撤稿声明；
 3. 没有 DOI：调 query_openalex_title 按题名搜索。
 
-据此调用方把文献归为"已核实 / DOI 不存在 / DOI 真实但题名不符 / 库里没搜到 /
-接口不可用"。所以本模块把两件事严格分开：没查到（resolved=False 或 hit=False）
-是查询得出的结论；接口不可用（抛 ApiUnavailable）是这次没问成。后者不能被当成
-前者，否则网络一抖，真实文献就会被判成"不存在"。
+据此调用方把文献归为"已核实 / DOI 不存在 / DOI 真实但题名不符 / 已撤稿 / 库里没搜到 /
+接口不可用"。所以本模块把两件事严格分开：没查到（resolved=False、hit=False 或
+retracted=False）是查询得出的结论；接口不可用（抛 ApiUnavailable）是这次没问成。
+后者不能被当成前者，否则网络一抖，真实文献就会被判成"不存在"。
 
 调用方用线程池（默认 3 个线程）并发校验，所以所有函数都可以在多线程里同时调用。
 本模块不缓存查询结果，不打印、不写日志——调用方的输出是一份报告，不能被搅乱。
@@ -208,8 +209,10 @@ def _title_similarity(a: str | None, b: str | None) -> float:
 
 # ------------------------------------------------------------------ 查询
 
-# 两个接口各自唯一的入口地址；主机名同时是限速表的键。
+# 两个接口的入口地址；主机名同时是限速表的键。Crossref 有两个：按 DOI 取单条，
+# 以及带筛选条件的列表（查更新记录用）。
 _CROSSREF_WORKS_URL = "https://api.crossref.org/works/"
+_CROSSREF_LIST_URL = "https://api.crossref.org/works"
 _OPENALEX_WORKS_URL = "https://api.openalex.org/works"
 
 
@@ -261,6 +264,52 @@ def query_crossref_doi(
         "title_match": _title_similarity(title, db_title) >= _TITLE_THRESHOLD,
         "db_title": db_title,
     }
+
+
+def _is_retraction(item: object) -> bool:
+    """这条 Crossref 记录是不是撤稿声明：update-to 里有一项的类型是 retraction。
+
+    更新记录的类型还有更正（correction）、勘误（erratum）、关注声明
+    （expression_of_concern）、撤回（withdrawal）等；只有 retraction 算撤稿。
+    """
+    if not isinstance(item, dict):
+        return False
+    targets = item.get("update-to")
+    if not isinstance(targets, list):
+        return False
+    return any(
+        isinstance(target, dict) and target.get("type") == "retraction" for target in targets
+    )
+
+
+def query_crossref_updates(doi: str, timeout: float | None = None) -> dict:
+    """按 DOI 查 Crossref 里更新过这篇文献的记录，返回 retracted 与 notice 两个键。
+
+    更新记录是事后发布的另一篇文献（更正、撤稿声明一类），它的 update-to 指向被更新的
+    那篇；被撤稿那篇自己的记录里没有标准的撤稿字段，所以得另外查一次。其中有撤稿声明
+    时 retracted=True，notice 是先出现的那份撤稿声明的题名（没有题名则 None）；没有
+    更新记录、或只有更正一类时 retracted=False，notice 为 None。
+    接口不可用时 ApiUnavailable 原样向外传播，由调用方归为"接口不可用"。
+    timeout 是单次请求的超时秒数；不传时用传输层的默认超时。
+    """
+    clean = {"retracted": False, "notice": None}
+    if not doi:
+        return clean
+    params = {"filter": f"updates:{doi}"}
+    mailto = os.environ.get("CROSSREF_MAILTO", "").strip()
+    if "@" in mailto:
+        params["mailto"] = mailto
+    url = _CROSSREF_LIST_URL + "?" + urllib.parse.urlencode(params)
+    if timeout is None:
+        data = _http_get_json(url, interval=_CROSSREF_LIST_INTERVAL)
+    else:
+        data = _http_get_json(url, timeout, _CROSSREF_LIST_INTERVAL)
+    message = data.get("message") if isinstance(data, dict) else None
+    items = message.get("items") if isinstance(message, dict) else None
+    for item in items if isinstance(items, list) else ():
+        if _is_retraction(item):
+            return {"retracted": True, "notice": _first_title(item)}
+    return clean
 
 
 def _pick_candidate(results: object, title: str, year: int | None) -> str | None:
@@ -329,6 +378,9 @@ def query_openalex_title(
 # 避免 3 个线程并发时触发限流。不同主机互不等待。
 _HOST_MIN_INTERVALS = {"api.crossref.org": 0.2, "api.openalex.org": 0.15}
 _DEFAULT_MIN_INTERVAL = 1.0
+# Crossref 的列表接口在公共通道里限速更严：响应头写的是每秒 1 次，按 DOI 取单条是
+# 每秒 5 次（2026-12-03 实测）。查更新记录走列表接口，所以单独给它一个间隔。
+_CROSSREF_LIST_INTERVAL = 1.0
 # 429 与 5xx 多半是对方暂时过载：等 2 秒再试，最多重试 3 次（共请求 4 次）。
 # 固定 2 秒而不是指数退避：总等待上限 6 秒可预期，批量校验时不至于被一个
 # 接口拖住太久。
@@ -385,7 +437,7 @@ def _is_transient(status: int) -> bool:
     return status == 429 or 500 <= status < 600
 
 
-def _http_get_json(url: str, timeout: float = 8.0) -> dict:
+def _http_get_json(url: str, timeout: float = 8.0, interval: float | None = None) -> dict:
     """GET 一个返回 JSON 对象的地址，返回解析后的 dict。本模块唯一的出网点。
 
     - 404 返回空对象：调用方把它当作"没查到"，这不是错误。
@@ -393,13 +445,16 @@ def _http_get_json(url: str, timeout: float = 8.0) -> dict:
     - 其它 4xx 不重试；网络层问题（解析失败、连不上、超时、连接被断开等）也不
       重试——重试只对"对方暂时忙"有意义。
     - 响应体不是合法 JSON、顶层不是对象、或为空，抛 ApiUnavailable。
+    - interval 是同一主机相邻两次请求的最小间隔秒数；不传时按主机查限速表，限速
+      比主机默认值更严的接口（如 Crossref 的列表接口）由调用方自己指定。
 
     有底层异常时用 raise ... from 保留原因链，消息只写主机名与原因。
     不缓存结果：同一个地址查两次就发两次请求，校验要的是当下的真实情况。
     """
     host = _host_of(url)
     label = host or "未知主机"
-    interval = _HOST_MIN_INTERVALS.get(host, _DEFAULT_MIN_INTERVAL)
+    if interval is None:
+        interval = _HOST_MIN_INTERVALS.get(host, _DEFAULT_MIN_INTERVAL)
     # 每次尝试都新建 Request：重试时不沿用上一次可能被 opener 的处理器改动过的对象。
     for attempt in range(1, _MAX_RETRIES + 2):
         request = urllib.request.Request(

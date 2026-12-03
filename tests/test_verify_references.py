@@ -51,16 +51,24 @@ def oa_hit(title):
     return {"hit": True, "db_title": title}
 
 
+UPD_NONE = {"retracted": False, "notice": None}
+
+
+def upd_retracted(notice):
+    return {"retracted": True, "notice": notice}
+
+
 class FakeDb:
     """假的 _academic_db：六个名字齐全；查询函数按剧本返回，记下每次调用的参数和并发数。
 
-    剧本是个 dict：键是 DOI（crossref）或题名（openalex），值是返回的 dict 或要抛的异常；
+    剧本是个 dict：键是 DOI（crossref、updates）或题名（openalex），值是返回的 dict 或要抛的异常；
     键 "*" 是没单独指定的键的默认结果。
     """
 
-    def __init__(self, crossref=None, openalex=None, delay=0.0):
+    def __init__(self, crossref=None, openalex=None, updates=None, delay=0.0):
         self.crossref = crossref or {}
         self.openalex = openalex or {}
+        self.updates = updates or {}
         self.delay = delay
         self.lock = threading.Lock()
         self.calls = []  # 每项是 (函数名, 位置参数元组, 关键字参数 dict)
@@ -72,6 +80,7 @@ class FakeDb:
         mod.normalize_reference = real_db.normalize_reference
         mod.query_crossref_doi = self.query_crossref_doi
         mod.query_openalex_title = self.query_openalex_title
+        mod.query_crossref_updates = self.query_crossref_updates
         self.module = mod
         self.ApiUnavailable = mod.ApiUnavailable
 
@@ -96,6 +105,9 @@ class FakeDb:
 
     def query_openalex_title(self, *args, **kwargs):
         return self._serve("openalex", self.openalex, OA_MISS, args[0], args, kwargs)
+
+    def query_crossref_updates(self, *args, **kwargs):
+        return self._serve("updates", self.updates, UPD_NONE, args[0], args, kwargs)
 
     def called(self, name):
         return [call for call in self.calls if call[0] == name]
@@ -814,7 +826,324 @@ class DecisionTest(Base):
         code, report = self.run_json(["--input", str(path)], fake)
         self.assertEqual(code, 0)
         self.assertEqual(report["counts"], {"verified": 2, "manual": 1})
-        self.assertEqual(len(fake.calls), 3)
+        # 带 DOI 且题名一致的那条多查一次撤稿记录，所以共 4 次调用。
+        self.assertEqual(len(fake.calls), 4)
+
+
+# ---------------------------------------------------------------- 在线：撤稿检查
+
+DOI_GONE = "10.1000/gone.1"
+GONE_TITLE = "A retracted paper"
+NOTICE = "Retraction—A retracted paper"
+
+
+class RetractionTest(Base):
+    def one(self, entry, **plans):
+        path = self.write(paper([entry]))
+        fake = FakeDb(**plans)
+        code, report = self.run_json(["--input", str(path)], fake)
+        return code, report["references"][0], fake
+
+    def test_retracted_is_must_fix(self):
+        entry = f"[1] Author A. {GONE_TITLE}[J]. Journal, 1998. DOI: {DOI_GONE}."
+        path = self.write(paper([entry], body="正文^[1]。"))
+        fake = FakeDb(crossref={"*": cr_hit(GONE_TITLE)}, updates={"*": upd_retracted(NOTICE)})
+        code, report = self.run_json(["--input", str(path)], fake)
+        self.assertEqual(code, 1)
+        self.assertEqual(report["counts"], {"retracted": 1})
+        self.assertEqual(report["hard_fail"], 1)
+        ref = report["references"][0]
+        self.assertIn(DOI_GONE, ref["evidence"])
+        self.assertIn(f"但已有撤稿声明《{NOTICE}》", ref["evidence"])
+        self.assertIn("已撤稿", ref["action"])
+        code, out, _ = run_cli(["--input", str(path)], fake)
+        self.assertEqual(code, 1)
+        text = out.getvalue()
+        self.assertIn("!! [1] Author A. A retracted paper", text)
+        self.assertIn(f"    已撤稿：DOI {DOI_GONE} 在 Crossref 已注册", text)
+        self.assertIn(
+            "汇总：共 1 条，可核实 1 条，已核实 0，已撤稿 1（必须处理 1，著录已注明 0），"
+            "疑似编造 0，需人工处理 0，跳过 0，格式错误 0。",
+            text,
+        )
+        self.assertEqual(text.splitlines()[-1], "结论：有 1 条必须处理（已撤稿 1）：[1]。")
+
+    def test_noted_retraction_only_prompts(self):
+        entries = [
+            f"[1] Author A. {GONE_TITLE}（已撤稿）[J]. Journal, 1998. DOI: {DOI_GONE}.",
+            f"[2] Author B. RETRACTED: {GONE_TITLE}[J]. Journal, 1998. DOI: 10.1000/gone.2.",
+            f"[3] Author C. {GONE_TITLE}[J]. Journal, 1998. DOI: 10.1000/gone.3. (Retracted)",
+        ]
+        path = self.write(paper(entries, body="正文^[1,2]。^[3]。"))
+        fake = FakeDb(crossref={"*": cr_hit(GONE_TITLE)}, updates={"*": upd_retracted(NOTICE)})
+        code, report = self.run_json(["--input", str(path)], fake)
+        self.assertEqual(code, 0)
+        self.assertEqual(report["counts"], {"retracted_noted": 3})
+        self.assertEqual(report["hard_fail"], 0)
+        for ref in report["references"]:
+            self.assertIn(f"这篇文献已撤稿（撤稿声明《{NOTICE}》），著录里已注明", ref["evidence"])
+            self.assertEqual(ref["action"], "")
+        code, out, _ = run_cli(["--input", str(path)], fake)
+        self.assertEqual(code, 0)
+        text = out.getvalue()
+        self.assertNotIn("!! ", text)
+        self.assertEqual(text.count("    已撤稿（著录已注明）："), 3)
+        self.assertIn("已核实 0，已撤稿 3（必须处理 0，著录已注明 3）", text)
+        self.assertEqual(text.splitlines()[-1], "结论：没有必须处理的问题。")
+
+    def test_lowercase_word_in_title_is_not_a_note(self):
+        entry = "[1] Author A. Why papers get retracted[J]. Journal, 1998. DOI: 10.1000/gone.1."
+        _code, ref, _ = self.one(
+            entry,
+            crossref={"*": cr_hit("Why papers get retracted")},
+            updates={"*": upd_retracted(NOTICE)},
+        )
+        self.assertEqual(ref["status"], "retracted")
+
+    def test_clean_doi_costs_one_updates_query(self):
+        entry = BASE_ENTRIES[1]
+        code, ref, fake = self.one(entry, crossref={DOI_2: cr_hit("Deep learning in education")})
+        self.assertEqual((code, ref["status"]), (0, "verified"))
+        self.assertEqual(ref["action"], "")
+        self.assertEqual([call[:2] for call in fake.called("updates")], [("updates", (DOI_2,))])
+        self.assertEqual([call[2] for call in fake.called("updates")], [{"timeout": 8.0}])
+        self.assertEqual([call[0] for call in fake.calls], ["crossref", "updates"])
+
+    def test_updates_are_not_queried_off_the_verified_path(self):
+        cases = [
+            (BASE_ENTRIES[1], {"crossref": {DOI_2: CR_MISS}}, "suspect"),
+            (BASE_ENTRIES[1], {"crossref": {DOI_2: cr_mismatch("Other Title")}}, "mismatch"),
+            (
+                "[1] Some Title[J]. Journal, 2020. DOI: 10.1000/ok.1.",
+                {"crossref": {"10.1000/ok.1": cr_mismatch("Some Title")}},
+                "manual",
+            ),
+            (BASE_ENTRIES[0], {"openalex": {TITLE_1: oa_hit(TITLE_1)}}, "verified"),
+            (BASE_ENTRIES[2], {}, "skip"),
+        ]
+        for entry, plans, status in cases:
+            with self.subTest(status=status):
+                _code, ref, fake = self.one(entry, **plans)
+                self.assertEqual(ref["status"], status)
+                self.assertEqual(fake.called("updates"), [])
+        path = self.write(paper([BASE_ENTRIES[1]]))
+        fake = FakeDb()
+        _code, _out, _err = run_cli(["--input", str(path), "--offline"], fake)
+        self.assertEqual(fake.calls, [])
+
+    def test_updates_unavailable_is_offline(self):
+        path = self.write(paper([BASE_ENTRIES[1]]))
+        fake = FakeDb(crossref={DOI_2: cr_hit("Deep learning in education")})
+        fake.updates[DOI_2] = fake.ApiUnavailable("api.crossref.org 持续返回 HTTP 429")
+        code, report = self.run_json(["--input", str(path)], fake)
+        self.assertEqual(code, 3)
+        self.assertEqual(report["counts"], {"offline": 1})
+        self.assertEqual(report["hard_fail"], 0)
+        ref = report["references"][0]
+        self.assertIn("api.crossref.org 持续返回 HTTP 429", ref["evidence"])
+        self.assertIn("稍后", ref["action"])
+        code, out, _ = run_cli(["--input", str(path)], fake)
+        self.assertEqual(code, 3)
+        self.assertIn("注意：[2] 共 1 条因接口不可用没能核实", out.getvalue())
+        self.assertIn(
+            "结论：没有必须处理的问题；有 1 条因接口不可用没能核实，不能算通过。", out.getvalue()
+        )
+
+    def test_updates_error_is_manual(self):
+        entry = BASE_ENTRIES[1]
+        code, ref, _ = self.one(
+            entry, crossref={DOI_2: cr_hit("t")}, updates={DOI_2: RuntimeError("boom")}
+        )
+        self.assertEqual((code, ref["status"]), (0, "manual"))
+        self.assertIn("查库时出错（RuntimeError：boom）", ref["evidence"])
+        self.assertIn("人工核对", ref["action"])
+        # 返回值缺键或类型不对：不能当成“没有撤稿”，按出错处理。
+        for outcome in (None, {}, [1], {"notice": "x"}, {"retracted": True}):
+            with self.subTest(outcome=outcome):
+                _code, ref, _ = self.one(
+                    entry, crossref={DOI_2: cr_hit("t")}, updates={DOI_2: outcome}
+                )
+                self.assertEqual(ref["status"], "manual")
+                self.assertIn("Error", ref["evidence"])
+
+    def test_mixed_report_counts_retractions(self):
+        entries = [
+            CLEAN_ENTRIES[0],
+            f"[2] Author A. {GONE_TITLE}[J]. Journal, 1998. DOI: {DOI_GONE}.",
+            f"[3] Author B. {GONE_TITLE}（已撤稿）[J]. Journal, 1998. DOI: 10.1000/gone.2.",
+            "[4] Brown T, et al. Language models are few-shot learners[C]. NeurIPS, 2020. "
+            "https://doi.org/10.48550/arXiv.2005.14165.",
+        ]
+        path = self.write(paper(entries, body="正文^[1]。^[2]。^[3]。^[4]。"))
+        fake = FakeDb(
+            crossref={"*": cr_hit(GONE_TITLE), DOI_4: CR_MISS},
+            openalex={TITLE_1: oa_hit(TITLE_1)},
+            updates={"*": upd_retracted(NOTICE)},
+        )
+        code, report = self.run_json(["--input", str(path)], fake)
+        self.assertEqual(code, 1)
+        self.assertEqual(
+            report["counts"], {"verified": 1, "retracted": 1, "retracted_noted": 1, "suspect": 1}
+        )
+        self.assertEqual(report["hard_fail"], 2)
+        code, out, _ = run_cli(["--input", str(path)], fake)
+        self.assertEqual(code, 1)
+        text = out.getvalue()
+        self.assertIn(
+            "已核实 1，已撤稿 2（必须处理 1，著录已注明 1），"
+            "疑似编造 1（DOI 不存在 1，DOI 与题名不符 0）",
+            text,
+        )
+        self.assertEqual(
+            text.splitlines()[-1],
+            "结论：有 2 条必须处理（DOI 不存在（疑似编造） 1，已撤稿 1）：[2] [4]。",
+        )
+        self.assertEqual(
+            [line[:3] for line in text.splitlines() if line[3:4] == "["], ["   ", "!! ", "   ", "!! "]
+        )
+
+
+class CrossrefUpdatesTest(unittest.TestCase):
+    """真的 _academic_db.query_crossref_updates：只把出网点换成按剧本返回的替身。"""
+
+    def setUp(self):
+        self.requests = []  # 每次出网的 (地址, 关键字参数)
+        self.payload = {}
+        real_get = real_db._http_get_json
+
+        def fake_get(url, timeout=8.0, interval=None):
+            self.requests.append((url, {"timeout": timeout, "interval": interval}))
+            return self.payload
+
+        real_db._http_get_json = fake_get
+        self.addCleanup(setattr, real_db, "_http_get_json", real_get)
+        self.addCleanup(os.environ.pop, "CROSSREF_MAILTO", None)
+        os.environ.pop("CROSSREF_MAILTO", None)
+
+    @staticmethod
+    def update(kind, title):
+        return {
+            "message": {
+                "total-results": 1,
+                "items": [
+                    {
+                        "DOI": "10.1000/notice.1",
+                        "title": [title],
+                        "update-to": [{"type": kind, "DOI": "10.1000/gone.1"}],
+                    }
+                ],
+            }
+        }
+
+    def test_requests_the_updates_filter_and_defaults_to_no_retraction(self):
+        self.payload = {"message": {"total-results": 0, "items": []}}
+        result = real_db.query_crossref_updates("10.1000/a(1)?b c")
+        self.assertEqual(result, {"retracted": False, "notice": None})
+        self.assertEqual(
+            self.requests,
+            [
+                (
+                    "https://api.crossref.org/works?filter=updates%3A10.1000%2Fa%281%29%3Fb+c",
+                    {"timeout": 8.0, "interval": real_db._CROSSREF_LIST_INTERVAL},
+                )
+            ],
+        )
+
+    def test_empty_doi_makes_no_request(self):
+        for doi in ("", None):
+            self.assertEqual(
+                real_db.query_crossref_updates(doi), {"retracted": False, "notice": None}
+            )
+        self.assertEqual(self.requests, [])
+
+    def test_other_update_types_alone_are_not_retractions(self):
+        # 除前两种外，都是 2026-12-03 从 Crossref 的更新记录里抽样见到的类型。
+        for kind in (
+            "correction",
+            "erratum",
+            "expression_of_concern",
+            "withdrawal",
+            "new_version",
+            "new_edition",
+        ):
+            with self.subTest(kind=kind):
+                self.payload = self.update(kind, "Some editorial notice")
+                self.assertEqual(
+                    real_db.query_crossref_updates("10.1000/gone.1"),
+                    {"retracted": False, "notice": None},
+                )
+
+    def test_retraction_is_reported_with_its_notice_title(self):
+        correction = self.update("correction", "Correction to: A retracted paper")
+        retraction = self.update("retraction", NOTICE)
+        again = self.update("retraction", "Retraction of the retraction notice")
+        self.payload = {
+            "message": {
+                "items": [
+                    correction["message"]["items"][0],
+                    retraction["message"]["items"][0],
+                    again["message"]["items"][0],
+                ]
+            }
+        }
+        self.assertEqual(
+            real_db.query_crossref_updates("10.1000/gone.1"), {"retracted": True, "notice": NOTICE}
+        )
+
+    def test_retraction_without_a_title_still_counts(self):
+        self.payload = self.update("retraction", "x")
+        self.payload["message"]["items"][0]["title"] = []
+        self.assertEqual(
+            real_db.query_crossref_updates("10.1000/gone.1"), {"retracted": True, "notice": None}
+        )
+
+    def test_odd_payloads_mean_no_updates(self):
+        payloads = (
+            {},  # 404 时传输层返回的空对象
+            {"message": {}},
+            {"message": None},
+            {"message": {"items": "x"}},
+            {"message": {"items": [None, 3, {}, {"update-to": []}]}},
+            {"message": {"items": [{"update-to": "retraction"}]}},
+            {"message": {"items": [{"update-to": [None, 5, {"type": 7}]}]}},
+        )
+        for payload in payloads:
+            with self.subTest(payload=payload):
+                self.payload = payload
+                self.assertEqual(
+                    real_db.query_crossref_updates("10.1000/gone.1"),
+                    {"retracted": False, "notice": None},
+                )
+
+    def test_mailto_and_timeout_travel_with_the_request(self):
+        os.environ["CROSSREF_MAILTO"] = "someone@example.org"
+        real_db.query_crossref_updates("10.1000/x.1", timeout=3.5)
+        real_db.query_crossref_updates("10.1000/x.2")
+        os.environ.pop("CROSSREF_MAILTO")
+        real_db.query_crossref_updates("10.1000/x.3")
+        self.assertEqual(
+            self.requests[0],
+            (
+                "https://api.crossref.org/works?filter=updates%3A10.1000%2Fx.1"
+                "&mailto=someone%40example.org",
+                {"timeout": 3.5, "interval": real_db._CROSSREF_LIST_INTERVAL},
+            ),
+        )
+        self.assertEqual(
+            self.requests[1],
+            (
+                "https://api.crossref.org/works?filter=updates%3A10.1000%2Fx.2"
+                "&mailto=someone%40example.org",
+                {"timeout": 8.0, "interval": real_db._CROSSREF_LIST_INTERVAL},
+            ),
+        )
+        self.assertEqual(
+            self.requests[2],
+            (
+                "https://api.crossref.org/works?filter=updates%3A10.1000%2Fx.3",
+                {"timeout": 8.0, "interval": real_db._CROSSREF_LIST_INTERVAL},
+            ),
+        )
 
 
 # ---------------------------------------------------------------- 在线：场景与文本报告
@@ -858,7 +1187,7 @@ class ScenarioTest(Base):
         self.assertEqual(code, 3)
         self.assertEqual(err.getvalue(), "")
         text = out.getvalue()
-        self.assertIn("汇总：共 5 条，可核实 5 条，已核实 0，疑似编造 0，需人工处理 5（需人工核实 0，接口不可用 5），跳过 0，格式错误 0。", text)
+        self.assertIn("汇总：共 5 条，可核实 5 条，已核实 0，已撤稿 0，疑似编造 0，需人工处理 5（需人工核实 0，接口不可用 5），跳过 0，格式错误 0。", text)
         self.assertIn("注意：[1] [2] [3] [4] [5] 共 5 条因接口不可用没能核实", text)
         self.assertIn("结论：没有必须处理的问题；有 5 条因接口不可用没能核实，不能算通过。", text)
         self.assertEqual(text.count("    接口不可用："), 5)
@@ -910,6 +1239,7 @@ class ScenarioTest(Base):
             "verified": "已核实", "suspect": "DOI 不存在（疑似编造）", "mismatch": "DOI 与题名不符",
             "manual": "需人工核实", "skip": "跳过", "offline": "接口不可用",
             "format_error": "格式错误", "format_ok": "格式通过",
+            "retracted": "已撤稿", "retracted_noted": "已撤稿（著录已注明）",
         }
         self.assertEqual(labels, vr.STATUS_LABELS)
         by_num = {}
