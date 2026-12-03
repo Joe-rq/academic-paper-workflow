@@ -150,7 +150,7 @@ academic-paper-workflow/
 
 ### 中文文献发现：秘塔 MCP
 
-Stage 3 内置的三大库（OpenAlex / Semantic Scholar / Crossref）收录的以英文文献为主，中文期刊论文不一定查得到；知网、万方又没有开放 API——这是本框架在中文文献检索上的已知短板。
+Stage 3 内置的三大库（OpenAlex / Semantic Scholar / Crossref）收录的以英文文献为主，中文期刊论文不一定查得到；知网没有开放 API，万方的接口要自己申请 key——这是本框架在中文文献检索上的已知短板。
 
 如果你写中文论文且常引中文期刊，**强烈建议**接入秘塔 AI 搜索的官方 MCP 作为补充：
 
@@ -172,6 +172,17 @@ Stage 3 内置的三大库（OpenAlex / Semantic Scholar / Crossref）收录的�
 
 **用法定位**：秘塔只用作"中文文献发现"，**不替代**知网博硕/闭源 CSSCI 全文的人工核实，**也不参与** Stage 7 的 `verify_references.py` 真实性校验。
 
+### 中文文献检索与全文：万方官方 skill
+
+万方数据有官方开放平台，并发布了给智能体用的 skill [wfdata-open-skills](https://github.com/wanfangdata/wfdata-open-skills)：`wfdata_query` 按关键词检索，`wfdata_vector_search` 做全文语义检索，`wfdata_get_doc` 取文献详情。可检索的资源有中文与英文期刊、学位论文、会议论文、专利、标准、科技报告、法规等。
+
+- APP_KEY 的申请：登录 www.wfdata.com，在 skill 详情页订阅，到“我的订阅”里管理；配进环境变量 `WFDATA_APP_KEY`
+- 仓库里没有开源许可证，接口的额度与收费以万方官方说明为准
+- 它的接口文档里写的地址是 http；https 同样可用，带着 key 的请求请走 https
+- 用法与接口细节以它的 README 和 `skills/wfdata-search/references/api-catalog.md` 为准
+
+**用法定位**：只做“中文文献检索”，补 OpenAlex 与秘塔覆盖不到的期刊、学位论文与标准；不做参考文献校验（仍用 `verify_references.py`），检索结果写入参考文献前仍要人工核对题录。
+
 ### 论文全文下载：Aut_Sci_Download
 
 Stage 3 查到文献元数据（DOI/题名）后，如何获取全文 PDF？本框架不内置下载能力。[Aut_Sci_Download](https://github.com/ShZhao27208/Aut_Sci_Download)（MIT 协议）根据 DOI / arXiv ID / PMID 自动路由到 8 个数据源下载 PDF，**包括知网**（需高校 FSSO/WebVPN 账号）。
@@ -192,6 +203,17 @@ cd Aut_Sci_Download && pip install -r requirements.txt
 - 详细配置、路由逻辑、能力边界见 `.claude/skills/paper-workflow/references/academic-search-guide.md` §10
 
 **用法定位**：只做"下载全文"，不做文献发现（搜文献仍用 OpenAlex/秘塔），不做参考文献校验（仍用 `verify_references.py`）。
+
+### 多库检索与开放全文：paper-search-mcp
+
+Stage 3 内置的三个库要分别调接口。[paper-search-mcp](https://github.com/openags/paper-search-mcp)（openags，MIT 协议）把多个源打包在一起：`search_papers` 并发查多个源并去重，`download_with_fallback` 沿出版者的开放获取链接依次尝试下载全文。数据源有 Crossref、OpenAlex、Semantic Scholar、arXiv、PubMed、Europe PMC、CORE、DOAJ、Unpaywall 等；各源能不能搜、能不能下全文，它的 README 里有一张逐源实测的能力表。
+
+- 三种用法：Claude Code skill（`uv tool install paper-search-mcp`，再把仓库里的 `claude-code/SKILL.md` 放进 `~/.claude/skills/paper-search/`）、MCP 服务、命令行 `paper-search`
+- API key 都是可选的：不设也能用，设了 Semantic Scholar、CORE 等源的限制更宽
+- 下载只在拿到的文件确实是 PDF 时才报告成功；全文取自开放获取与出版者允许的来源
+- 安装与配置以它的 README 为准
+
+**用法定位**：只做“检索与下载”，查到的题录和本工作流脚本查到的一样只是线索；不做参考文献校验（仍用 `verify_references.py`）。
 
 ### 概念图生成：AutoIllustrate
 
@@ -238,7 +260,7 @@ autoillustrate figures/concepts/brief.md \
 
 ## 致谢
 
-感谢"来源与许可"一节所列项目的作者。工作流可以调用、需要另行安装的外部 skill 与工具不在本仓库内，各受各的许可约束，其中包括 [Aut_Sci_Download](https://github.com/ShZhao27208/Aut_Sci_Download)（ShZhao27208，MIT，按 DOI 下载全文）与 [AutoIllustrate](https://github.com/SakanaAI/AutoIllustrate)（SakanaAI，Apache-2.0，概念图生成）。
+感谢"来源与许可"一节所列项目的作者。工作流可以调用、需要另行安装的外部 skill 与工具不在本仓库内，各受各的许可约束，其中包括 [Aut_Sci_Download](https://github.com/ShZhao27208/Aut_Sci_Download)（ShZhao27208，MIT，按 DOI 下载全文）与 [AutoIllustrate](https://github.com/SakanaAI/AutoIllustrate)（SakanaAI，Apache-2.0，概念图生成），以及“可选增强”一节提到的 [paper-search-mcp](https://github.com/openags/paper-search-mcp)（openags，MIT，多库检索与开放全文）和 [wfdata-open-skills](https://github.com/wanfangdata/wfdata-open-skills)（万方数据官方，万方接口的 skill）。
 
 ## 联系方式
 

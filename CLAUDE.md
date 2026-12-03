@@ -71,7 +71,7 @@ cd templates/journal-paper/slides && npm install && node compile.js
 
 ## 中文文献检索与获取短板（用户引导职责）
 
-`_academic_db.py` 走 OpenAlex/Crossref 两库，**以英文为主**；知网/万方/维普无开放 API，闭源 CSSCI 全文也不可程序化检索。这是本框架在中文文献场景下的**结构性短板**，无法靠改代码补齐。
+`_academic_db.py` 走 OpenAlex/Crossref 两库，**以英文为主**；知网/维普无开放 API，万方有官方接口但要自备 key、可能收费，闭源 CSSCI 全文也不可程序化检索。这是本框架在中文文献场景下的**结构性短板**，无法靠改代码补齐。
 
 两个补丁都是**用户侧可选配置**，本仓库不预装、不通过代码强制依赖：
 

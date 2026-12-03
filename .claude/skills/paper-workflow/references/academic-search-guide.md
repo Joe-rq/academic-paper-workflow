@@ -8,7 +8,7 @@
 
 ## 0. 先读这一段：中文论文的检索现实
 
-**核心约束**：知网(CNKI)、万方、维普**没有公开 API**，无法程序化检索。本指南的三个数据库（OpenAlex / Semantic Scholar / Crossref）都是**英文为主的国际库**，对中文文献的覆盖如下：
+**核心约束**：知网(CNKI)、维普**没有公开 API**，无法程序化检索；万方有官方开放平台，登录后可自助创建 APPKEY 调接口，额度与收费以官方为准，本指南不内置。本指南的三个数据库（OpenAlex / Semantic Scholar / Crossref）都是**英文为主的国际库**，对中文文献的覆盖如下：
 
 | 数据库 | 中文期刊覆盖 | 中文政策/标准 | 适用场景 |
 |--------|------------|--------------|---------|
@@ -18,7 +18,8 @@
 | **秘塔 MCP（`paper` scope）** | ✅ 较好（开放获取期刊 + 网络可见学术资源） | ◐ 部分 | **中文文献发现**首选（需自行安装，见 §9） |
 | **Aut_Sci_Download** | ◐ 知网需高校账号 | ❌ 无 | 查到 DOI/题名后**下载全文 PDF**（见 §10） |
 | **Google Scholar** | ✅ 最全（含知网索引页） | ✅ 部分政策文件 | 兜底检索（通过 WebSearch，无 API） |
-| **知网/万方** | ✅ 全（含博硕全文） | ✅ 全 | **必须人工检索**（无开放 API） |
+| **知网** | ✅ 全（含博硕全文） | ✅ 全 | **必须人工检索**（无开放 API） |
+| **万方** | ✅ 全 | ✅ 全 | 有官方开放平台，可调接口检索（用法见 `README.md`“可选增强”一节）；不接接口时人工检索 |
 
 **实操建议**：
 - 英文文献、国际期刊 → OpenAlex/S2 API 自动检索 → Aut_Sci_Download 拿全文 PDF
@@ -69,7 +70,7 @@
 - 遇到 429 先看响应头 `Retry-After`，有就等够秒数再发；没有就按指数退避（exponential backoff）：OpenAlex 官方示例是等 1、2、4、8、16 秒，最多重试 5 次，每次请求设 30 秒超时；Crossref 的说法是等一会儿，降低速率或减少并发后再发。
 - 429 以外的 4xx 不要重试，按 §2–§4 的错误表改请求。403 多半是被封或没有权限。
 
-**本工作流的校验脚本**：参考文献真实性校验脚本（`verify_references.py`）只调用 Crossref 与 OpenAlex 两个接口。它认两个可选的环境变量：`OPENALEX_API_KEY` 放 OpenAlex 的 key，`CROSSREF_MAILTO` 放给 Crossref 的联系邮箱；设上以后请求按上表后两档的速率走，校验更快也更稳，不设则都落在最慢的一档，还要和别人分额度。校验报告里的“未搜到”只说明这两个接口没有匹配的记录，不等于文献不存在，对中文文献更是如此（见 §0、§8）。带 DOI 且题名核对一致的条目，脚本还会到 Crossref 查这篇有没有撤稿声明（更新记录里类型为撤稿的那一类；更正、关注声明不报）：有而著录里没写明的算必须处理，写了“已撤稿”或“RETRACTED”的只在报告里提示。这一步走 Crossref 的列表接口，匿名每秒 1 次（见上表），所以带 DOI 的条目多这一步要等一等。
+**本工作流的校验脚本**：参考文献真实性校验脚本（`verify_references.py`）只调用 Crossref 与 OpenAlex 两个接口。它认两个可选的环境变量：`OPENALEX_API_KEY` 放 OpenAlex 的 key，`CROSSREF_MAILTO` 放给 Crossref 的联系邮箱；设上以后请求按上表后两档的速率走，校验更快也更稳，不设则都落在最慢的一档，还要和别人分额度。校验报告里的“未搜到”只说明这两个接口没有匹配的记录，不等于文献不存在，对中文文献更是如此（见 §0、§8）。带 DOI 且题名核对一致的条目，脚本还会到 Crossref 查这篇有没有撤稿声明（更新记录里类型为撤稿的那一类；更正、关注声明不报，请求见文末依据第 41 条）：有而著录里没写明的算必须处理，写了“已撤稿”或“RETRACTED”的只在报告里提示。这一步走 Crossref 的列表接口，匿名每秒 1 次（见上表），所以带 DOI 的条目多这一步要等一等。
 
 ## 2. OpenAlex API
 
@@ -327,6 +328,23 @@ curl "https://export.arxiv.org/api/query?id_list=1706.03762&max_results=1"
 7. 建立文献矩阵（见 `deep-research-guide.md`「文献矩阵」一节）
 ```
 
+### 7.1 实测经验
+
+以下几条出自 2026-12-03 的一次实测，发出的请求（含 Europe PMC 检索接口的地址与参数）列在文末“依据”第 42–51 条。检索式是 `flipped classroom meta-analysis`：OpenAlex、Crossref、PubMed、Europe PMC 各取前十条，arXiv 取全部命中，Semantic Scholar 当天没有返回结果。样本只有一个检索式，表里的数字只代表这一次；可以照做的是“做法”一栏。
+
+| 现象 | 实测 | 做法 |
+|---|---|---|
+| 各库给出的很少相同 | 四个库加 arXiv 共 41 条记录，其中两个库都查到的论文只有 3 篇，都是 OpenAlex 与 PubMed 共有的；arXiv 只命中 1 条 | 同一个检索式至少在两三个库各跑一遍再合并。只查一个库，别的库查到的大部分就看不到 |
+| Europe PMC 默认给出的偏新 | 不带排序参数时，前十条都是 2026 年首次发表的记录；PubMed 按相关度（`sort=relevance`）给出的前十条发表于 2018–2025 年，两边没有一篇重合 | 各库的排法不同。合并之前先弄清每个库按什么排，别把排法上的差别当成覆盖上的差别 |
+| Europe PMC 的检索式不限定字段会跑题 | 不加限定的检索式命中 1396 条，按被引排序（`sort=CITED desc`）排第一的是一篇讲抑郁患病率的论文；只给短语加引号仍有 778 条，排第一的还是它。改成 `TITLE:"flipped classroom" AND (TITLE:"meta-analysis" OR ABSTRACT:"meta-analysis")` 后命中 18 条，前十条都以翻转课堂为题，被引从 544 次往下排 | 把检索词限定在题名与摘要里（`TITLE:`、`ABSTRACT:`），再按被引排序，经典文献才排得上来 |
+| Crossref 按相关度检索会混进不是论文的记录 | 不加限定时，前十条里 6 条是审稿意见与决定信（类型 `peer-review`），2 条是研究注册记录（类型 `report`），论文只有 2 条；加 `filter=type:journal-article` 后十条都是论文 | 用 `query` 检索（§4）时限定 `type`。按 DOI 取单条不经过排序，没有这个问题 |
+| 题名一字不差，也可能是另一篇 | `query.title=Attention is all you need` 的前六条都是 2025 年的文献，其中五条的题名与 2017 年那篇原文完全相同。原文的 DOI 登记在 DataCite，Crossref 里查不到（§6） | 核对一条文献，DOI、题名、作者、年份一起对 |
+| DOI 不同，题名相同 | 41 条按 DOI 合并后剩 38 条，再按题名合并是 33 条：同一篇稿件三轮审稿的 6 份记录，以及题名相同的一篇研究注册记录和一篇正式发表的元分析。另有 3 条记录没有 DOI | 合并各库的结果时 DOI 与题名都用上；要引的是正式发表版，就记它的 DOI |
+| 标为开放获取的链接，取回的不一定是 PDF | 从 OpenAlex 标为开放获取、带 PDF 链接的作品里随机抽十条，逐个请求 `best_oa_location.pdf_url`：7 个是 PDF（文件开头为 `%PDF-`），2 个是返回 403 的网页，1 个 TLS 握手超时 | `open_access.is_oa`、`has_pdf_url` 只是线索。下载后看文件开头，再记“已获取全文” |
+| Semantic Scholar 不带 key 能不能用，要看当天 | 对检索接口试了三次，回的都是 429；换成按 DOI、按 arXiv 号逐条取，隔几秒重试三轮，九次里八次 429、一次 404。§3 记的 2026-11-30 那天，按 DOI 取详情是通的 | 别把它排在必经的一步上，先走 OpenAlex 与 Crossref。429 是被限流，不是检索式写错了 |
+
+**这些结果与校验的关系**：校验脚本对带 DOI 的条目，要 DOI 在 Crossref 查得到、题名也对得上才判“已核实”；没有 DOI 的条目只拿题名到 OpenAlex 搜，题名相近就判“已核实”，年份只用来在候选里排序。所以没有 DOI 的条目，作者要自己再对一遍作者与年份。
+
 ---
 
 ## 8. 验证覆盖率意识（影响 Stage 7）
@@ -348,7 +366,7 @@ curl "https://export.arxiv.org/api/query?id_list=1706.03762&max_results=1"
 
 ## 9. 秘塔 MCP（可选增强，补中文文献漏洞）
 
-§0 已说明：本指南内置的三个数据库收录的以英文文献为主，中文期刊论文不一定查得到；知网、万方没有开放 API。**秘塔 AI 搜索**对中文学术资源（开放获取期刊、网络可见学术内容）覆盖较好，可作为 Stage 3 中文文献发现的补充工具。
+§0 已说明：本指南内置的三个数据库收录的以英文文献为主，中文期刊论文不一定查得到；知网没有开放 API。**秘塔 AI 搜索**对中文学术资源（开放获取期刊、网络可见学术内容）覆盖较好，可作为 Stage 3 中文文献发现的补充工具。
 
 > **本仓库不预装、不强制要求**。下面是给终端用户的安装引导——是否启用由你（论文作者）决定。
 
@@ -634,3 +652,14 @@ Aut_Sci_Download 不是 MCP 服务，是 CLI 脚本。在 Claude Code 对话中�
 38. ARXIV. arXiv API[DB/OL]. [2026-11-30]. https://export.arxiv.org/api/query?id_list=1706.03762.
 39. NATIONAL CENTER FOR BIOTECHNOLOGY INFORMATION. E-utilities: esummary[DB/OL]. [2026-11-30]. https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esummary.fcgi?db=pubmed&id=29456894&retmode=json.
 40. DOI FOUNDATION. DOI handbook: 2025 edition[M/OL]. (2025-09)[2026-11-30]. https://www.doi.org/the-identifier/resources/handbook/.
+41. CROSSREF. Crossref REST API[DB/OL]. [2026-12-03]. https://api.crossref.org/works?filter=updates:10.1016/S0140-6736(97)11096-0.
+42. OPENALEX. OpenAlex API[DB/OL]. [2026-12-03]. https://api.openalex.org/works?search=flipped%20classroom%20meta-analysis&per-page=10.
+43. OPENALEX. OpenAlex API[DB/OL]. [2026-12-03]. https://api.openalex.org/works?filter=is_oa:true,has_pdf_url:true,type:article&sample=10&seed=7.
+44. CROSSREF. Crossref REST API[DB/OL]. [2026-12-03]. https://api.crossref.org/works?query=flipped+classroom+meta-analysis&rows=10.
+45. CROSSREF. Crossref REST API[DB/OL]. [2026-12-03]. https://api.crossref.org/works?query.title=attention+is+all+you+need&rows=6.
+46. SEMANTIC SCHOLAR. Academic Graph API[DB/OL]. [2026-12-03]. https://api.semanticscholar.org/graph/v1/paper/search?query=flipped+classroom+meta-analysis&limit=10.
+47. NATIONAL CENTER FOR BIOTECHNOLOGY INFORMATION. E-utilities: esearch[DB/OL]. [2026-12-03]. https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi?db=pubmed&term=flipped+classroom+meta-analysis&sort=relevance&retmax=10&retmode=json.
+48. EUROPE PMC. Europe PMC REST API: search[DB/OL]. [2026-12-03]. https://www.ebi.ac.uk/europepmc/webservices/rest/search?query=flipped%20classroom%20meta-analysis&sort=CITED%20desc&format=json&resultType=lite&pageSize=10.
+49. EUROPE PMC. Europe PMC REST API: search[DB/OL]. [2026-12-03]. https://www.ebi.ac.uk/europepmc/webservices/rest/search?query=TITLE:%22flipped%20classroom%22%20AND%20(TITLE:%22meta-analysis%22%20OR%20ABSTRACT:%22meta-analysis%22)&sort=CITED%20desc&format=json&resultType=lite&pageSize=10.
+50. ARXIV. arXiv API[DB/OL]. [2026-12-03]. http://export.arxiv.org/api/query?search_query=all:%22flipped%20classroom%22%20AND%20all:meta&max_results=10.
+51. DATACITE. DataCite REST API[DB/OL]. [2026-12-03]. https://api.datacite.org/dois/10.48550/arXiv.1706.03762.
