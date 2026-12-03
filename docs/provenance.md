@@ -22,7 +22,7 @@
 | | 文件数 | 字符数 | 自然语言共有串 | 最长一条 | 有 10 字符以上共有串的文件 |
 |---|---|---|---|---|---|
 | 改造前（2026-11-30 的 master） | 87 | 22.6 万 | 369 条，3325 字符 | 111 字符 | 23 个 |
-| 当前 | 82 | 44.2 万 | 415 条，2780 字符 | 49 字符 | 8 个 |
+| 当前 | 82 | 46.8 万 | 444 条，3029 字符 | 49 字符 | 13 个 |
 
 逐字对照对英文上游几乎没有分辨力：本仓库对英文上游是先译成中文再改写的，检索指南与三份分节指南在改造前的最长命中也只有 6 到 8 个字符。它在这里管两件事：兜住中文上游（aias）的照搬，以及确认重写之后没有重新带进原文。英文上游靠下面的“人工对照”和“重写”。
 
@@ -31,12 +31,12 @@
 当前剩下的命中分三类，都不是表达：
 
 - 命令行参数与打印语句的惯用写法（`init_research.py`、`init_project.py`、`seed_paper.py`）；
-- 骨架：表格线、代码块的围栏、小标题、示例的开头（`research-gates.md`、`prereg-template.md`、`report-template.md`、`README.md`）；
-- 名字：一份期刊启事的题名（`ai-pattern-detection.md`）。
+- 骨架：表格线、代码块的围栏、小标题、示例的开头（`research-gates.md`、`prereg-template.md`、`report-template.md`、`conflict-detection.md`、`README.md`）；
+- 名字与术语：一份期刊启事的题名（`ai-pattern-detection.md`），一个术语“文献综述（literature review）”（`introduction.md`、`literature-review.md`；这份说明和工作记录里照引这个术语，也各有一条）。
 
-10 字符以下的命中是几个字的通用片段、被点名的套话、角色名和术语。命中的条数没有比改造前少，是因为仓库长了九成多：新写的指南、这份说明和工作记录都要提到上游的名字和被替换掉的说法。变的是长短。
+10 字符以下的命中是几个字的通用片段、被点名的套话、角色名和术语。命中的条数没有比改造前少，是因为仓库长了一倍多：新写的指南、这份说明和工作记录都要提到上游的名字和被替换掉的说法。变的是长短。2026-12-03 清单里加了第十一个根，之后的一次对照多出 18 条命中：16 条的出处只有它，是 6 到 12 个字符的通用片段和小标题的开头；另 2 条是上列的术语，它的中文说明里也有。
 
-工具另报一类命中：汉字不足 3 个、含 10 个以上字母的串。上表只统计自然语言，这一类补记在这里。改造前 2054 条，最长 136 字符；当前 4321 条，最长 124 字符。当前达到 20 个字符的串去重后有 755 条，逐条看过，是四样东西：Python 的样板（`import` 块、`argparse` 的开头、算哈希和退出的几行，单元测试里的断言、起子进程和截获输出的几行）、接口地址与安装命令、文献和标准的英文题名、机构和期刊的英文名。都不是表达，没有改。脚本里自己起的函数名、类名和常量名另按整词对过：与上游相同的只有按用途起的名字。
+工具另报一类命中：汉字不足 3 个、含 10 个以上字母的串。上表只统计自然语言，这一类补记在这里。改造前 2054 条，最长 136 字符；当前 4651 条，最长 124 字符。当前达到 20 个字符的串去重后有 832 条，逐条看过，是四样东西：Python 的样板（`import` 块、`argparse` 的开头、算哈希和退出的几行，单元测试里的断言、起子进程和截获输出的几行）、接口地址与安装命令、文献和标准的英文题名、机构、期刊、数据库与工具的英文名。都不是表达，没有改。脚本里自己起的函数名、类名和常量名另按整词对过：与上游相同的只有按用途起的名字。
 
 有一处要单独记下。证据审计的三个结论名 `SUPPORTED`、`UNSUPPORTED`、`CONTRADICTED`，与 academic-research-skills 一个核查代理的判定词相同：那边也有 `UNSUPPORTED` 和 `CONTRADICTED`，第三个词是 `HOLDS`；它的评审记录里三个词与本仓库相同。本仓库改造前就用这三个词。是沿用的还是各自起的，无法确认。
 
@@ -45,6 +45,8 @@
 逐字对照只查得出同一语言的照搬。本仓库对英文上游是译成中文再改写的，逐字比对查不出来，所以另做了人工对照：两个只读的对照员各自读了本地文件与上游文件，逐文件给出判定、对应位置和证据。判定分五档：原创、仅术语或事实、结构借鉴、改写、翻译。
 
 没有文件被判为“翻译”。最接近翻译的是 AI 腔识别、摘要指南和检索指南的两节，判为“改写”；评审、分节指南、证据分级判为“结构借鉴”。
+
+改造之后加的检索指南 §7.1 是另一种情况：写的人读过上游（lit-review-agent-tools）的英文说明。写完由一个没读过两边的只读对照员逐格对过，没有直译，三处贴近改写改了措辞，记在 `implementation-notes.md` 批次 9。
 
 ### 重写
 
@@ -77,6 +79,7 @@
 | [SakanaAI/AutoIllustrate](https://github.com/SakanaAI/AutoIllustrate) | Apache-2.0 | 概念图生成的可选外部工具；仓库内不包含它的内容 | `af1c9a4` |
 | zs-jiang 的 meta-reflection-agent-design | MIT | 已删去的四层架构图式 | 1.0.8（42plugin） |
 | 42ailab 的 aias-meta、aias-rd | 42plugin Team License | 研究项目的目录骨架；以假设为工作单位、判据开跑前冻结的做法 | 插件缓存里的全部版本 |
+| [lit-review-agent-tools](https://github.com/brycewang-stanford/lit-review-agent-tools) | CC0 1.0 | 参考文献核验里查撤稿声明的做法；多库检索的几条经验 | `792c971` |
 
 构建链（md→docx、交叉引用、引文校验）、迭代模式，以及评审里交叉验证的做法，来自作者自己的论文项目和 EvoMap 黑客松项目 PaperSwarm，不是第三方来源。
 
@@ -93,6 +96,8 @@
 | AI 腔识别指向的一部分语言现象（对举、凑数并列、万能开头） | Humanizer-zh | 五层 21 条，全部另写 |
 | 研究以假设为工作单位；判据开跑前冻结并校验哈希 | aias-rd、aias-meta | `research/hNNN-<slug>/`、`prereg.lock.json`、研究账本 |
 | 参考文献核验的状态划分与存在性核验逻辑 | academic-research-skills | `verify_references.py` 已按行为规格重写，代码是写手自己的；规格照旧稿的行为写，功能层面的对应没有变 |
+| 参考文献核验时查撤稿声明 | lit-review-agent-tools | 只对 DOI 已注册、题名一致的条目查 Crossref 的更新记录，只认类型为撤稿的一种；著录里已写明的不阻断。接口用法与判定按 Crossref 的接口说明和实测另定 |
+| 多库检索的几条经验：各库重叠少，Europe PMC 默认给出的偏新，标为开放获取的链接取回的不一定是 PDF，不带 key 的 Semantic Scholar 被限流，DOI 与题名一起去重 | lit-review-agent-tools | 检索指南 §7.1。每条在 2026-12-03 按一个检索式重新实测，数字是这一次的，表述另写；另加三条它没有的 |
 | 质量自评表的形式：五个维度各 10 分，分四档结论 | academic-research-skills、codex-claude-academic-skills | 维度名与分档线另定；不乘权重、不算总分，按得分最低的维度定结论，见第五节 |
 
 ## 五、逐文件台账
@@ -117,14 +122,14 @@
 | `section-rhetorical-moves/methods.md`、`results.md` | codex-claude-academic-skills（MIT） | 结构借鉴：Move 编号与部分标题 | 重写：去掉 Move 编号，按写作步骤组织 |
 | `section-rhetorical-moves/discussion.md` | codex-claude-academic-skills（MIT）；academic-research-skills（CC BY-NC 4.0） | 结构借鉴：五个 Move 的顺序与名称 | 同上 |
 | `section-rhetorical-moves/abstract.md` | academic-research-skills（CC BY-NC 4.0） | 改写 | 重写：按目的、方法、结果、结论四要素组织，另管关键词与英文摘要。依据是 GB/T 6447—2025 等四份标准、ICMJE 建议、STROBE 声明与各刊稿约 |
-| `academic-search-guide.md` §1–§6 | codex-claude-academic-skills（MIT） | 改写；§1、§6 接近翻译 | §1–§4、§6 重写：逐条按 OpenAlex、Crossref、Semantic Scholar、arXiv 等官方文档或实测，文末列依据 40 条。§0、§5、§7–§10 是本地内容，没有动 |
+| `academic-search-guide.md` §1–§6 | codex-claude-academic-skills（MIT） | 改写；§1、§6 接近翻译 | §1–§4、§6 重写：逐条按 OpenAlex、Crossref、Semantic Scholar、arXiv 等官方文档或实测，文末的依据 40 条。§0、§5、§7–§10 是本地内容，重写时没有动。2026-12-03 另改了几处：§1 加了一段撤稿检查的说明，§8 的表格加一行，§7 下加了实测经验一节（§7.1，见第四节），依据补到 51 条；§0 与 §9 开头对万方的说法跟着更正 |
 | `ai-pattern-detection.md` | Humanizer-zh（MIT） | 改写：四大类 22 条，另加论文特有 3 条 | 重写：五层 21 条 |
 | `peer-review-simulation.md` | academic-research-skills（CC BY-NC 4.0） | 结构借鉴：四角色、三阶段、评审表、路线图 | 重写：方法论契约见第四节 |
 | `deep-research-guide.md` | academic-research-skills（CC BY-NC 4.0） | 结构借鉴：文献矩阵的表头、缺口类型表 | 重写 |
 | `writing-workflow.md` | academic-research-skills（CC BY-NC 4.0） | 结构借鉴：六阶段的顺序、论文骨架的标题层级、字数预算这一步 | 保留。只同步术语，另有两处自评表的过关说法跟着去权重改了。对应的是论文的章节顺序，属通例；推荐写作顺序与上游相反 |
 | `quality-checklist.md` | academic-research-skills（CC BY-NC 4.0）；codex-claude-academic-skills（MIT） | 结构借鉴：自评表的形式 | 保留。自评表与检查项只同步术语，摘要、引言两行的通过标准跟着新指南改了；自评表去掉权重，不乘权重、不算总分，按得分最低的维度定结论。改造前的权重（25 / 25 / 20 / 15 / 15）与 codex 的评审量规（20 / 25 / 25 / 15 / 15）是同一组数，分配不同，无法确认是沿用还是巧合；去掉之后不再有这组数。维度名与分档线都不同 |
 | `dynamic-workflows.md` | 无 | 原创 | 只同步术语 |
-| `paper-workflow/SKILL.md` | meta-reflection-agent-design（MIT） | 四层架构的图式说明 | 图式删去，换成三条设计原则；证据类别名改为 T1–T4；Stage 3、Stage 5 不再委托外部 skill |
+| `paper-workflow/SKILL.md` | meta-reflection-agent-design（MIT） | 四层架构的图式说明 | 图式删去，换成三条设计原则；证据类别名改为 T1–T4；Stage 3、Stage 5 不再委托外部 skill。2026-12-03 在 `verify` 的说明里加上撤稿 |
 
 ### 评审、修改、审计
 
@@ -132,16 +137,16 @@
 |---|---|---|---|
 | `paper-review-team/` 的 SKILL.md、`review-template.md`、`conflict-detection.md` | academic-research-skills（CC BY-NC 4.0） | 结构借鉴：角色池、流程、单角色评审表、汇总报告；冲突三型与裁决规则 | 按新的评审方法论重写。`conflict-detection.md` 的其余部分是本地内容 |
 | `paper-revise-loop/SKILL.md` | academic-research-skills（CC BY-NC 4.0） | 结构借鉴：四态判定、重试预算、逐项核验 | 核验口径重定：先记三样事实，再判通过或打回 |
-| `paper-evidence-audit/` 的 SKILL.md、`audit-standard.md`、`report-template.md` | AI-Scientist-v3（Apache-2.0） | 结构借鉴：铁律、流程骨架、引用缺口模式、结论表 | 与上游对应的五处片段重写；流程、证据源、报告契约是本地设计，三个结论名的用词见第二节；引用缺口报告的字段名与状态全部改名 |
+| `paper-evidence-audit/` 的 SKILL.md、`audit-standard.md`、`report-template.md` | AI-Scientist-v3（Apache-2.0） | 结构借鉴：铁律、流程骨架、引用缺口模式、结论表 | 与上游对应的五处片段重写；流程、证据源、报告契约是本地设计，三个结论名的用词见第二节；引用缺口报告的字段名与状态全部改名。与 `verify` 的分工说明里加上撤稿 |
 
 ### 脚本与模板
 
 | 文件 | 最初的来源 | 改造前 | 现在 |
 |---|---|---|---|
-| `scripts/_academic_db.py` | academic-research-skills（CC BY-NC 4.0） | 改写：查询与重试一段对应上游的客户端脚本 | 由没见过上游的写手按行为规格重写；参考文献归一化的两个函数是原创，逐字保留；公开名与返回结构不变。之后两处小改：传输层的私有函数改名为 `_http_get_json`，两个查询函数加可选的 `timeout` 参数 |
-| `scripts/verify_references.py` | academic-research-skills（CC BY-NC 4.0） | 代码自写；设计论点、状态划分、存在性核验的分支逻辑在功能层面与上游对应 | 由没见过上游与旧稿的写手按行为规格重写，见 `implementation-notes.md` 批次 7。之后集成者又改了三处局部的判定与措辞（切不出题名的条目改判需人工核实；有条目没核实完时以 3 退出；汇总行的合计改名），见批次 8。命令行、状态标识、JSON 的键不变；修了几处旧行为，文本报告重排 |
+| `scripts/_academic_db.py` | academic-research-skills（CC BY-NC 4.0） | 改写：查询与重试一段对应上游的客户端脚本 | 由没见过上游的写手按行为规格重写；参考文献归一化的两个函数是原创，逐字保留；公开名与返回结构不变。之后两处小改：传输层的私有函数改名为 `_http_get_json`，两个查询函数加可选的 `timeout` 参数。之后另加按 DOI 查 Crossref 更新记录的函数，传输层多一个可选的间隔参数 |
+| `scripts/verify_references.py` | academic-research-skills（CC BY-NC 4.0） | 代码自写；设计论点、状态划分、存在性核验的分支逻辑在功能层面与上游对应 | 由没见过上游与旧稿的写手按行为规格重写，见 `implementation-notes.md` 批次 7。之后集成者又改了三处局部的判定与措辞（切不出题名的条目改判需人工核实；有条目没核实完时以 3 退出；汇总行的合计改名），见批次 8。之后加了撤稿检查（见第四节），状态标识从八个变成十个，见批次 9。命令行、JSON 的键不变；修了几处旧行为，文本报告重排 |
 | `scripts/validate_citations.py`、`build_docx.py`、`init_project.py`、`archive_version.py` | 无 | 原创 | 没有改 |
-| `tests/`、`.github/workflows/ci.yml`、`pyproject.toml` | 无 | 原创 | 两个冒烟随改名同步；`pyproject.toml` 只升了版本号。另收进 `verify_references.py` 的一组单元测试（写手随脚本交付，没有见过旧稿），CI 加跑这一步 |
+| `tests/`、`.github/workflows/ci.yml`、`pyproject.toml` | 无 | 原创 | 两个冒烟随改名同步；`pyproject.toml` 只升了版本号。另收进 `verify_references.py` 的一组单元测试（写手随脚本交付，没有见过旧稿），CI 加跑这一步；撤稿检查的 15 个测试随功能补上 |
 | `scripts/build_academic_docx.py`、`build_crossrefs.py` | codex-claude-academic-skills（MIT） | 只有 OOXML 元素名与 Word 功能这类事实对应 | 没有改 |
 | `templates/journal-paper/figures/generate_figures.py`、`slides/compile.js`、`slides/slide-template.js` | codex-claude-academic-skills（MIT） | 各有几行调用公开库接口的写法与上游示例相同 | 没有改：都是最短写法，没有别的对应 |
 | `templates/{journal-paper,thesis,essay}/` 其余文件 | 无 | 原创 | 没有改 |
@@ -150,11 +155,11 @@
 
 | 文件 | 最初的来源 | 改造前 | 现在 |
 |---|---|---|---|
-| `README.md` | codex-claude-academic-skills（MIT）的 README | 致谢表的引导语尾部与表头第一格与之相同；“融合设计”表照写上游的目录名；有 `aias-rd` 的安装引导 | 改为“来源与许可”与“致谢”两节；`aias-rd` 一节换成自带的预注册支线；依赖一节只剩两项可选增强（`humanizer-cn`、备选构建路径用的 `md-to-docx`） |
+| `README.md` | codex-claude-academic-skills（MIT）的 README | 致谢表的引导语尾部与表头第一格与之相同；“融合设计”表照写上游的目录名；有 `aias-rd` 的安装引导 | 改为“来源与许可”与“致谢”两节；`aias-rd` 一节换成自带的预注册支线；依赖一节只剩两项可选增强（`humanizer-cn`、备选构建路径用的 `md-to-docx`）。“可选增强”另加万方官方 skill 与 paper-search-mcp 两项，致谢一段同步；`verify` 一句加上撤稿记录 |
 | `docs/architecture.md` | meta-reflection-agent-design（MIT）；同 README | 四层架构图式的四行与之逐字相同；来源表同 README | 四层图式删去；来源表删去，指向本文件与 README；第一条设计原则改为“自带指南与脚本” |
 | `docs/skill-integration.md` | 无 | 原创；列有 `aias-rd` 与 `academic-paper-reviewer` 的安装和调用 | 去掉后一项；`aias-rd` 一节换成自带的预注册支线；必需的外部 skill 一节删去，`md-to-docx` 降为可选，另删去与工作流无关的两项；`doctor` 示例同步 |
 | `LICENSE` | 无 | 自写的 CC BY-NC 4.0 简式声明，附一张第三方致谢表 | MIT 的标准文本，以根目录 `LICENSE` 为准；第三方说明移到 README 与本文件 |
-| `CLAUDE.md` | 无 | 原创 | 补来源与许可的约定、来源对照的命令；“引用而非复制”一条改为“自带指南与脚本” |
+| `CLAUDE.md` | 无 | 原创 | 补来源与许可的约定、来源对照的命令；“引用而非复制”一条改为“自带指南与脚本”。2026-12-03：`verify` 一句加上撤稿记录，“中文文献检索与获取短板”一节更正了对万方的说法 |
 | `implementation-notes.md`、`tools/check_provenance.py`、本文件 | 无 | 改造中新增 | — |
 
 ## 六、自己复查
