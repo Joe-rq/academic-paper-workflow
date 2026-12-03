@@ -1,10 +1,12 @@
 """参考文献真实性校验：检查一篇 Markdown 论文的参考文献表，找出疑似 AI 编造的文献。
 
 每条文献先做格式检查（不联网），再按情况做存在性检查（联网，请求全部经由同目录的
-_academic_db 模块发出）。库里查不到不等于文献不存在，只提示人工核对；能当作编造证据的
-只有“DOI 未注册”和“DOI 已注册但题名对不上”两种。DOI 与题名都对得上的，再查一次
-Crossref 有没有这篇的撤稿声明：已撤稿的算必须处理；著录里已写明“已撤稿”或“RETRACTED”
-的不算，只在报告里提示。
+_academic_db 模块发出）。有 DOI 的先问 Crossref，那里没有的再问 OpenAlex；没有 DOI 的
+只拿题名到 OpenAlex 搜，题名相近且发表年份一致才算核实。库里查不到不等于文献不存在，
+只提示人工核对；能当作编造证据的只有“DOI 在 Crossref 与 OpenAlex 都查不到”和“DOI 已注册
+但题名对不上”两种。在 Crossref 核对上的，再查一次 Crossref 有没有这篇的撤稿声明：已撤稿的
+算必须处理；著录里已写明“已撤稿”或“RETRACTED”的不算，只在报告里提示。只在 OpenAlex
+核对上的查不了撤稿声明，报告里写明没查。
 
 用法：
   python verify_references.py --input paper.md            格式检查 + 存在性检查（联网）
@@ -313,14 +315,25 @@ def decide(fmt: Format, noted: bool, timeout: float) -> tuple[str, str, str]:
             "请到原始发布渠道核对",
         )
     if fmt.doi:
+        where = f"DOI {fmt.doi} 在 Crossref 已注册"
         result = _academic_db.query_crossref_doi(fmt.doi, fmt.title, timeout=timeout)
-        if not result["resolved"]:
-            return (
-                "suspect",
-                f"DOI {fmt.doi} 在 Crossref 未注册，高度疑似编造",
-                "请核对 DOI；确实查不到就删掉这条，或换成真实文献",
-            )
+        via_openalex = not result["resolved"]
+        if via_openalex:
+            # Crossref 不是唯一的 DOI 登记机构：arXiv 这类预印本的 DOI 登记在 DataCite，
+            # 在 Crossref 查不到，不等于 DOI 是编的。所以再按 DOI 到 OpenAlex 取一次
+            # （不计额度），两个库里都没有才当作编造证据。
+            result = _academic_db.query_openalex_doi(fmt.doi, fmt.title, timeout=timeout)
+            if not result["resolved"]:
+                return (
+                    "suspect",
+                    f"DOI {fmt.doi} 在 Crossref 与 OpenAlex 都查不到，高度疑似编造",
+                    "请核对 DOI；确实查不到就删掉这条，或换成真实文献",
+                )
+            where = f"DOI {fmt.doi} 在 Crossref 未注册，在 OpenAlex 有记录"
         if result["title_match"]:
+            if via_openalex:
+                # 撤稿声明只在 Crossref 的更新记录里查得到，这条路径没查，依据里要写明。
+                return "verified", f"{where}，库中题名与著录题名一致；没查撤稿声明", ""
             # 存在与题名都对上了，再看有没有撤稿声明：被撤稿的文献不查出来，等于放行。
             base = f"DOI {fmt.doi} 在 Crossref 已注册，库中题名与著录题名一致"
             updates = _academic_db.query_crossref_updates(fmt.doi, timeout=timeout)
@@ -341,14 +354,12 @@ def decide(fmt: Format, noted: bool, timeout: float) -> tuple[str, str, str]:
             # 没切出题名就没法比对：不是比对不上，不能当成编造证据。
             return (
                 "manual",
-                f"DOI {fmt.doi} 在 Crossref 已注册，但著录里没切出题名、没法比对"
-                f"（库中题名《{db_title}》）",
+                f"{where}，但著录里没切出题名、没法比对（库中题名《{db_title}》）",
                 "请对照库中题名修正著录，再重新校验",
             )
         return (
             "mismatch",
-            f"DOI {fmt.doi} 在 Crossref 已注册，但库中题名《{db_title}》与著录题名不一致，"
-            "高度疑似张冠李戴",
+            f"{where}，但库中题名《{db_title}》与著录题名不一致，高度疑似张冠李戴",
             "请核对 DOI 指向的是不是这篇文献；不是就改正 DOI 或题名",
         )
     if not fmt.title:
@@ -359,7 +370,24 @@ def decide(fmt: Format, noted: bool, timeout: float) -> tuple[str, str, str]:
         )
     result = _academic_db.query_openalex_title(fmt.title, fmt.year, timeout=timeout)
     if result["hit"]:
-        return "verified", f"按题名在 OpenAlex 搜到《{clip(result.get('db_title'), 40)}》", ""
+        found = f"按题名在 OpenAlex 搜到《{clip(result.get('db_title'), 40)}》"
+        db_year = result.get("db_year")
+        # 题名相近不等于同一篇：题名一字不差的另一篇也搜得到，年份也对得上才算核实；
+        # 对不上只提示人工核对，不是编造证据。
+        if db_year == fmt.year:
+            return "verified", f"{found}，发表年份与著录一致", ""
+        if db_year is None:
+            return (
+                "manual",
+                f"{found}，但库里这条没登记发表年份，没法确认是同一篇",
+                "请对照作者和出处人工核对；确认是这一篇就不用改",
+            )
+        return (
+            "manual",
+            f"{found}，但它的发表年份是 {db_year}，与著录的 {fmt.year} 不一致，"
+            "可能是同名的另一篇",
+            "请对照作者和出处人工核对：引错了就改正题名，年份写错了就改正年份",
+        )
     return manual_by_title(fmt)
 
 

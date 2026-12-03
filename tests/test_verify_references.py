@@ -36,7 +36,10 @@ import verify_references as vr  # noqa: E402
 # ---------------------------------------------------------------- 假的 _academic_db
 
 CR_MISS = {"resolved": False, "title_match": False, "db_title": None}
-OA_MISS = {"hit": False, "db_title": None}
+OA_MISS = {"hit": False, "db_title": None, "db_year": None}
+OA_DOI_MISS = {"resolved": False, "title_match": False, "db_title": None}
+# 剧本里的这个值在返回前换成查询传入的年份：命中而没写年份，就是“年份与著录一致”。
+ANY_YEAR = object()
 
 
 def cr_hit(title):
@@ -47,8 +50,16 @@ def cr_mismatch(title=None):
     return {"resolved": True, "title_match": False, "db_title": title}
 
 
-def oa_hit(title):
-    return {"hit": True, "db_title": title}
+def oa_hit(title, year=ANY_YEAR):
+    return {"hit": True, "db_title": title, "db_year": year}
+
+
+def oa_doi_hit(title):
+    return {"resolved": True, "title_match": True, "db_title": title}
+
+
+def oa_doi_mismatch(title=None):
+    return {"resolved": True, "title_match": False, "db_title": title}
 
 
 UPD_NONE = {"retracted": False, "notice": None}
@@ -59,16 +70,17 @@ def upd_retracted(notice):
 
 
 class FakeDb:
-    """假的 _academic_db：六个名字齐全；查询函数按剧本返回，记下每次调用的参数和并发数。
+    """假的 _academic_db：七个名字齐全；查询函数按剧本返回，记下每次调用的参数和并发数。
 
-    剧本是个 dict：键是 DOI（crossref、updates）或题名（openalex），值是返回的 dict 或要抛的异常；
-    键 "*" 是没单独指定的键的默认结果。
+    剧本是个 dict：键是 DOI（crossref、updates、openalex_doi）或题名（openalex），值是
+    返回的 dict 或要抛的异常；键 "*" 是没单独指定的键的默认结果。
     """
 
-    def __init__(self, crossref=None, openalex=None, updates=None, delay=0.0):
+    def __init__(self, crossref=None, openalex=None, updates=None, openalex_doi=None, delay=0.0):
         self.crossref = crossref or {}
         self.openalex = openalex or {}
         self.updates = updates or {}
+        self.openalex_doi = openalex_doi or {}
         self.delay = delay
         self.lock = threading.Lock()
         self.calls = []  # 每项是 (函数名, 位置参数元组, 关键字参数 dict)
@@ -80,6 +92,7 @@ class FakeDb:
         mod.normalize_reference = real_db.normalize_reference
         mod.query_crossref_doi = self.query_crossref_doi
         mod.query_openalex_title = self.query_openalex_title
+        mod.query_openalex_doi = self.query_openalex_doi
         mod.query_crossref_updates = self.query_crossref_updates
         self.module = mod
         self.ApiUnavailable = mod.ApiUnavailable
@@ -104,7 +117,13 @@ class FakeDb:
         return self._serve("crossref", self.crossref, CR_MISS, args[0], args, kwargs)
 
     def query_openalex_title(self, *args, **kwargs):
-        return self._serve("openalex", self.openalex, OA_MISS, args[0], args, kwargs)
+        outcome = self._serve("openalex", self.openalex, OA_MISS, args[0], args, kwargs)
+        if isinstance(outcome, dict) and outcome.get("db_year") is ANY_YEAR:
+            outcome = {**outcome, "db_year": args[1]}
+        return outcome
+
+    def query_openalex_doi(self, *args, **kwargs):
+        return self._serve("openalex_doi", self.openalex_doi, OA_DOI_MISS, args[0], args, kwargs)
 
     def query_crossref_updates(self, *args, **kwargs):
         return self._serve("updates", self.updates, UPD_NONE, args[0], args, kwargs)
@@ -636,7 +655,9 @@ class QueryDispatchTest(Base):
                 extra = [] if value is None else ["--max-parallel", value]
                 code, _report = self.run_json(["--input", str(path)] + extra, fake)
                 self.assertEqual(code, 1)
-                self.assertEqual(len(fake.calls), 6)
+                # Crossref 未注册的条目再到 OpenAlex 按 DOI 取一次，每个库各 6 次调用。
+                self.assertEqual(len(fake.called("crossref")), 6)
+                self.assertEqual(len(fake.called("openalex_doi")), 6)
                 self.assertEqual(fake.max_in_flight, expected)
 
     def test_blocked_and_offline_entries_are_not_queried(self):
@@ -703,6 +724,8 @@ class DecisionTest(Base):
         self.assertIn("疑似编造", ref["evidence"])
         self.assertIn("核对", ref["action"])
         self.assertEqual(fake.keys("openalex"), [])
+        # Crossref 查不到时按 DOI 到 OpenAlex 再取一次；不按题名搜。
+        self.assertEqual(fake.keys("openalex_doi"), [DOI_2])
 
         code, ref, _ = self.one(entry, crossref={DOI_2: cr_hit("Deep learning in education")})
         self.assertEqual((code, ref["status"]), (0, "verified"))
@@ -729,6 +752,62 @@ class DecisionTest(Base):
         self.assertIn("没切出题名、没法比对（库中题名《Some Title》）", ref["evidence"])
         self.assertNotIn("张冠李戴", ref["evidence"])
         self.assertIn("题名为空", ref["format_issues"][0][1])
+
+    def test_doi_missing_from_crossref_is_fetched_from_openalex(self):
+        entry = BASE_ENTRIES[3]  # arXiv 预印本：DOI 登记在 DataCite，Crossref 里没有
+        title = "Language models are few-shot learners"
+        plans = {"crossref": {DOI_4: CR_MISS}, "openalex_doi": {DOI_4: oa_doi_hit(title)}}
+        code, ref, fake = self.one(entry, **plans)
+        self.assertEqual((code, ref["status"]), (0, "verified"))
+        self.assertEqual(
+            ref["evidence"],
+            f"DOI {DOI_4} 在 Crossref 未注册，在 OpenAlex 有记录，库中题名与著录题名一致；"
+            "没查撤稿声明",
+        )
+        self.assertEqual(ref["action"], "")
+        # 先问 Crossref、再按 DOI 问 OpenAlex，到此为止：不按题名搜，也不查撤稿声明。
+        self.assertEqual([call[0] for call in fake.calls], ["crossref", "openalex_doi"])
+        self.assertEqual(fake.called("openalex_doi")[0][1:], ((DOI_4, title), {"timeout": 8.0}))
+
+        plans["openalex_doi"] = {DOI_4: oa_doi_mismatch("Other Title")}
+        code, ref, _ = self.one(entry, **plans)
+        self.assertEqual((code, ref["status"]), (1, "mismatch"))
+        self.assertIn(f"DOI {DOI_4} 在 Crossref 未注册，在 OpenAlex 有记录", ref["evidence"])
+        self.assertIn("《Other Title》", ref["evidence"])
+        self.assertIn("张冠李戴", ref["evidence"])
+
+        # 著录里没切出题名：没法比对，不算编造证据。
+        entry = "[1] Some Title[J]. Journal, 2020. DOI: 10.1000/ok.1."
+        plans = {"crossref": {"*": CR_MISS}, "openalex_doi": {"*": oa_doi_mismatch("Some Title")}}
+        code, ref, _ = self.one(entry, **plans)
+        self.assertEqual((code, ref["status"]), (0, "manual"))
+        self.assertIn("没切出题名、没法比对（库中题名《Some Title》）", ref["evidence"])
+
+        # 两个库里都没有，才当作编造证据。
+        plans["openalex_doi"] = {"*": OA_DOI_MISS}
+        code, ref, fake = self.one(BASE_ENTRIES[3], **plans)
+        self.assertEqual((code, ref["status"]), (1, "suspect"))
+        self.assertIn(f"DOI {DOI_4} 在 Crossref 与 OpenAlex 都查不到，高度疑似编造", ref["evidence"])
+        self.assertEqual(fake.keys("openalex_doi"), [DOI_4])
+
+    def test_openalex_doi_failure_is_not_evidence(self):
+        entry = BASE_ENTRIES[3]
+        # 接口不可用：这条没核实完，归“接口不可用”，退出码 3。
+        fake = FakeDb(crossref={DOI_4: CR_MISS})
+        fake.openalex_doi[DOI_4] = fake.ApiUnavailable("api.openalex.org 返回 HTTP 429")
+        path = self.write(paper([entry]))
+        code, report = self.run_json(["--input", str(path), "--timeout", "2.5"], fake)
+        self.assertEqual((code, report["counts"], report["hard_fail"]), (3, {"offline": 1}, 0))
+        self.assertIn("api.openalex.org 返回 HTTP 429", report["references"][0]["evidence"])
+        self.assertEqual(fake.called("openalex_doi")[0][2], {"timeout": 2.5})
+
+        # 返回值畸形或抛出别的异常：按“没能核实”处理，同样不当编造证据。
+        plans = {"crossref": {DOI_4: CR_MISS}}
+        for outcome in (None, {}, [1], {"resolved": "maybe"}, RuntimeError("boom")):
+            with self.subTest(outcome=outcome):
+                code, ref, _ = self.one(entry, openalex_doi={DOI_4: outcome}, **plans)
+                self.assertEqual((code, ref["status"]), (0, "manual"))
+                self.assertIn("Error", ref["evidence"])
 
     def test_title_branch(self):
         entry = BASE_ENTRIES[0]
@@ -759,6 +838,30 @@ class DecisionTest(Base):
 
         code, ref, _ = self.one("[1] 甲. 5G 时代的课堂[J]. 2020.", openalex={"*": OA_MISS})
         self.assertIn("中文期刊数据库", ref["action"])
+
+    def test_title_hit_needs_the_same_year(self):
+        entry = BASE_ENTRIES[0]  # 著录年份 2021
+        plans = {"openalex": {TITLE_1: oa_hit(TITLE_1)}}
+        code, ref, _ = self.one(entry, **plans)
+        self.assertEqual((code, ref["status"]), (0, "verified"))
+        self.assertIn(f"按题名在 OpenAlex 搜到《{TITLE_1}》，发表年份与著录一致", ref["evidence"])
+        self.assertEqual(ref["action"], "")
+
+        # 题名一字不差、年份不同：多半是同名的另一篇。不算已核实，但也不是编造证据。
+        plans["openalex"][TITLE_1] = oa_hit(TITLE_1, 2025)
+        code, ref, _ = self.one(entry, **plans)
+        self.assertEqual((code, ref["status"]), (0, "manual"))
+        self.assertIn("2025", ref["evidence"])
+        self.assertIn("2021", ref["evidence"])
+        self.assertIn("另一篇", ref["evidence"])
+        self.assertNotIn("不等于不存在", ref["evidence"])
+        self.assertIn("核对", ref["action"])
+
+        plans["openalex"][TITLE_1] = oa_hit(TITLE_1, None)
+        code, ref, _ = self.one(entry, **plans)
+        self.assertEqual((code, ref["status"]), (0, "manual"))
+        self.assertIn("没登记发表年份", ref["evidence"])
+        self.assertIn("核对", ref["action"])
 
     def test_no_doi_and_no_title_is_manual_without_query(self):
         entry = BASE_ENTRIES[5]
@@ -1144,6 +1247,157 @@ class CrossrefUpdatesTest(unittest.TestCase):
                 {"timeout": 8.0, "interval": real_db._CROSSREF_LIST_INTERVAL},
             ),
         )
+
+
+class OpenAlexLookupTest(unittest.TestCase):
+    """真的 _academic_db：按题名搜、按 DOI 取，只把出网点换成按剧本返回的替身。"""
+
+    ARXIV_DOI = "10.48550/arXiv.1706.03762"
+    TITLE = "Attention is all you need"
+    WORKS = "https://api.openalex.org/works"
+    BY_DOI = f"{WORKS}/https://doi.org/"
+    PLAIN_REQUEST = {"timeout": 8.0, "interval": None}
+
+    def setUp(self):
+        self.requests = []  # 每次出网的 (地址, 关键字参数)
+        self.payload = {}
+        real_get = real_db._http_get_json
+
+        def fake_get(url, timeout=8.0, interval=None):
+            self.requests.append((url, {"timeout": timeout, "interval": interval}))
+            return self.payload
+
+        real_db._http_get_json = fake_get
+        self.addCleanup(setattr, real_db, "_http_get_json", real_get)
+        self.addCleanup(os.environ.pop, "OPENALEX_API_KEY", None)
+        os.environ.pop("OPENALEX_API_KEY", None)
+
+    def test_doi_goes_into_the_path_and_the_title_is_compared(self):
+        self.payload = {"title": "Attention Is All You Need", "publication_year": 2017}
+        result = real_db.query_openalex_doi(self.ARXIV_DOI, self.TITLE)
+        self.assertEqual(
+            result,
+            {"resolved": True, "title_match": True, "db_title": "Attention Is All You Need"},
+        )
+        other = "Scaling laws for neural language models"
+        self.payload = {"title": other}
+        result = real_db.query_openalex_doi(self.ARXIV_DOI, self.TITLE)
+        self.assertEqual(
+            result, {"resolved": True, "title_match": False, "db_title": other}
+        )
+        self.assertEqual(
+            self.requests,
+            [
+                (f"{self.BY_DOI}{self.ARXIV_DOI}?select=title", self.PLAIN_REQUEST),
+                (f"{self.BY_DOI}{self.ARXIV_DOI}?select=title", self.PLAIN_REQUEST),
+            ],
+        )
+
+    def test_not_found_and_records_without_a_usable_title(self):
+        self.payload = {}  # 404 时传输层返回的空对象
+        self.assertEqual(real_db.query_openalex_doi(self.ARXIV_DOI, self.TITLE), OA_DOI_MISS)
+        # 有这条记录、但没有可比的题名：算查到了，题名对不上。
+        payloads = (
+            {"id": "https://openalex.org/W1"},
+            {"title": None},
+            {"title": "  "},
+            {"title": ["x"]},
+        )
+        for payload in payloads:
+            with self.subTest(payload=payload):
+                self.payload = payload
+                self.assertEqual(
+                    real_db.query_openalex_doi(self.ARXIV_DOI, self.TITLE),
+                    {"resolved": True, "title_match": False, "db_title": None},
+                )
+        # 著录里没切出题名时，库中题名照常带回，只是没法比对。
+        self.payload = {"title": self.TITLE}
+        for title in (None, ""):
+            with self.subTest(title=title):
+                result = real_db.query_openalex_doi(self.ARXIV_DOI, title)
+                self.assertEqual(
+                    result, {"resolved": True, "title_match": False, "db_title": self.TITLE}
+                )
+
+    def test_empty_doi_makes_no_request(self):
+        for doi in ("", None):
+            self.assertEqual(real_db.query_openalex_doi(doi, self.TITLE), OA_DOI_MISS)
+        self.assertEqual(self.requests, [])
+
+    def test_api_key_and_timeout_travel_with_the_request(self):
+        os.environ["OPENALEX_API_KEY"] = "k1 x/2"
+        real_db.query_openalex_doi("10.1000/a(1)?b c", self.TITLE, timeout=3.5)
+        os.environ.pop("OPENALEX_API_KEY")
+        real_db.query_openalex_doi(self.ARXIV_DOI, self.TITLE)
+        self.assertEqual(
+            self.requests,
+            [
+                (
+                    f"{self.BY_DOI}10.1000/a%281%29%3Fb%20c?select=title&api_key=k1+x%2F2",
+                    {"timeout": 3.5, "interval": None},
+                ),
+                (f"{self.BY_DOI}{self.ARXIV_DOI}?select=title", self.PLAIN_REQUEST),
+            ],
+        )
+
+    def test_title_search_brings_back_the_year_of_the_candidate_chosen(self):
+        self.payload = {
+            "results": [
+                {"title": self.TITLE, "publication_year": 2025},
+                {"title": "Attention Is All You Need", "publication_year": 2017},
+            ]
+        }
+        picked = real_db.query_openalex_title(self.TITLE, 2017)
+        self.assertEqual(
+            picked, {"hit": True, "db_title": "Attention Is All You Need", "db_year": 2017}
+        )
+        # 不带年份，或带了没有的年份：两个候选同分，取在结果里先出现的那个。
+        for year in (None, 2020):
+            with self.subTest(year=year):
+                picked = real_db.query_openalex_title(self.TITLE, year)
+                self.assertEqual(picked, {"hit": True, "db_title": self.TITLE, "db_year": 2025})
+        self.assertEqual(
+            self.requests[0],
+            (
+                f"{self.WORKS}?search=Attention+is+all+you+need&per-page=5"
+                "&select=title%2Cpublication_year",
+                self.PLAIN_REQUEST,
+            ),
+        )
+
+    def test_title_search_miss_and_candidates_without_a_year(self):
+        payloads = (
+            {},  # 404 时传输层返回的空对象
+            {"results": []},
+            {"results": [{"title": "Deep nets", "publication_year": 2017}]},
+            {"results": [{"publication_year": 2017}]},
+        )
+        for payload in payloads:
+            with self.subTest(payload=payload):
+                self.payload = payload
+                self.assertEqual(
+                    real_db.query_openalex_title(self.TITLE, 2017),
+                    {"hit": False, "db_title": None, "db_year": None},
+                )
+        # 命中但库里没登记年份、或登记的不是整数：照样算命中，年份记 None，由调用方去判。
+        for value in ("<missing>", None, "2017"):
+            with self.subTest(value=value):
+                record = {"title": self.TITLE}
+                if value != "<missing>":
+                    record["publication_year"] = value
+                self.payload = {"results": [record]}
+                self.assertEqual(
+                    real_db.query_openalex_title(self.TITLE, 2017),
+                    {"hit": True, "db_title": self.TITLE, "db_year": None},
+                )
+
+    def test_empty_title_makes_no_request(self):
+        for title in ("", None):
+            self.assertEqual(
+                real_db.query_openalex_title(title, 2017),
+                {"hit": False, "db_title": None, "db_year": None},
+            )
+        self.assertEqual(self.requests, [])
 
 
 # ---------------------------------------------------------------- 在线：场景与文本报告

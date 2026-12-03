@@ -4,8 +4,9 @@
 
 1. 用 normalize_reference 把 GB/T 7714 文献整理成统一写法，再用 extract_doi 取 DOI；
 2. 有 DOI：调 query_crossref_doi，拿返回的 title_match 核对库中题名；对得上的再调
-   query_crossref_updates，看这篇有没有撤稿声明；
-3. 没有 DOI：调 query_openalex_title 按题名搜索。
+   query_crossref_updates，看这篇有没有撤稿声明；Crossref 里没有的 DOI 再调
+   query_openalex_doi，到 OpenAlex 按 DOI 取一次；
+3. 没有 DOI：调 query_openalex_title 按题名搜索，拿返回的 db_year 核对发表年份。
 
 据此调用方把文献归为"已核实 / DOI 不存在 / DOI 真实但题名不符 / 已撤稿 / 库里没搜到 /
 接口不可用"。所以本模块把两件事严格分开：没查到（resolved=False、hit=False 或
@@ -312,9 +313,9 @@ def query_crossref_updates(doi: str, timeout: float | None = None) -> dict:
     return clean
 
 
-def _pick_candidate(results: object, title: str, year: int | None) -> str | None:
-    """在 OpenAlex 的候选里挑出得分最高者的题名原文；没有合格候选返回 None。"""
-    best_title: str | None = None
+def _pick_candidate(results: object, title: str, year: int | None) -> dict | None:
+    """在 OpenAlex 的候选里挑出得分最高的那条；没有合格候选返回 None。"""
+    best: dict | None = None
     best_score = 0.0
     items = results if isinstance(results, list) else ()
     for item in items:
@@ -330,23 +331,25 @@ def _pick_candidate(results: object, title: str, year: int | None) -> str | None
         if year is not None and item.get("publication_year") == year:
             score += _YEAR_BONUS
         # 严格大于才替换：得分相同时保留先出现的那个。
-        if best_title is None or score > best_score:
-            best_title, best_score = db_title, score
-    return best_title
+        if best is None or score > best_score:
+            best, best_score = item, score
+    return best
 
 
 def query_openalex_title(
     title: str | None, year: int | None = None, timeout: float | None = None
 ) -> dict:
-    """按题名搜 OpenAlex，返回 hit 与 db_title 两个键。
+    """按题名搜 OpenAlex，返回 hit / db_title / db_year 三个键。
 
     候选里题名相似度达标的才参与挑选；得分是相似度加年份加成（候选年份与 year
     相同加 0.05），得分相同取在结果里先出现的。hit=True 时 db_title 是该候选
-    题名的原文。题名为 None 或空串时不发请求，直接返回未命中。
+    题名的原文，db_year 是它的发表年份（库里没登记、或登记的不是整数，就是
+    None）。年份加成只决定挑中哪一条，挑中之后年份对不对得上由调用方判断。
+    题名为 None 或空串时不发请求，直接返回未命中。
     接口不可用时 ApiUnavailable 原样向外传播。
     timeout 是单次请求的超时秒数；不传时用传输层的默认超时。
     """
-    miss = {"hit": False, "db_title": None}
+    miss = {"hit": False, "db_title": None, "db_year": None}
     if not title:
         return miss
     # 检索词去掉版次括号：拿"Machine Learning（第3版）"去搜不如拿书名去搜。
@@ -366,10 +369,53 @@ def query_openalex_title(
     url = _OPENALEX_WORKS_URL + "?" + urllib.parse.urlencode(params)
     data = _http_get_json(url) if timeout is None else _http_get_json(url, timeout)
     results = data.get("results") if isinstance(data, dict) else None
-    db_title = _pick_candidate(results, title, year)
-    if db_title is None:
+    picked = _pick_candidate(results, title, year)
+    if picked is None:
         return miss
-    return {"hit": True, "db_title": db_title}
+    db_year = picked.get("publication_year")
+    if not isinstance(db_year, int):
+        db_year = None
+    return {"hit": True, "db_title": picked["title"], "db_year": db_year}
+
+
+def query_openalex_doi(doi: str, title: str | None, timeout: float | None = None) -> dict:
+    """按 DOI 从 OpenAlex 取一条记录，返回 resolved / title_match / db_title 三个键。
+
+    用在 Crossref 里查不到的 DOI 上：DOI 不都登记在 Crossref（arXiv 的预印本登记在
+    DataCite），Crossref 查不到不等于 DOI 是编的。三个键的含义与 query_crossref_doi
+    的返回值相同。题名为 None 或空串时 title_match 是 False，db_title 照常返回。
+    取单条不计额度：2026-12-03 实测响应头里的 x-ratelimit-credits-used 是 0，与
+    OpenAlex 帮助中心的费用说明一致。
+    接口不可用时 ApiUnavailable 原样向外传播。
+    timeout 是单次请求的超时秒数；不传时用传输层的默认超时。
+    """
+    unresolved = {"resolved": False, "title_match": False, "db_title": None}
+    if not doi:
+        return unresolved
+    # DOI 是这条记录的 ID，跟在 /works/ 后面；只取题名，别的字段用不上。
+    params: dict[str, str] = {"select": "title"}
+    api_key = os.environ.get("OPENALEX_API_KEY", "").strip()
+    if api_key:
+        params["api_key"] = api_key
+    url = (
+        _OPENALEX_WORKS_URL
+        + "/https://doi.org/"
+        + urllib.parse.quote(doi, safe="/")
+        + "?"
+        + urllib.parse.urlencode(params)
+    )
+    data = _http_get_json(url) if timeout is None else _http_get_json(url, timeout)
+    # 404 时传输层返回空对象，也就是 OpenAlex 里没有这个 DOI。
+    if not isinstance(data, dict) or not data:
+        return unresolved
+    db_title = data.get("title")
+    if not isinstance(db_title, str) or not db_title.strip():
+        db_title = None
+    return {
+        "resolved": True,
+        "title_match": _title_similarity(title, db_title) >= _TITLE_THRESHOLD,
+        "db_title": db_title,
+    }
 
 
 # ------------------------------------------------------------------ 传输层
