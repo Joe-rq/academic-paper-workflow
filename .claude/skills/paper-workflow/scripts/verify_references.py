@@ -4,9 +4,9 @@
 _academic_db 模块发出）。有 DOI 的先问 Crossref，那里没有的再问 OpenAlex；没有 DOI 的
 只拿题名到 OpenAlex 搜，题名相近且发表年份一致才算核实。库里查不到不等于文献不存在，
 只提示人工核对；能当作编造证据的只有“DOI 在 Crossref 与 OpenAlex 都查不到”和“DOI 已注册
-但题名对不上”两种。在 Crossref 核对上的，再查一次 Crossref 有没有这篇的撤稿声明：已撤稿的
-算必须处理；著录里已写明“已撤稿”或“RETRACTED”的不算，只在报告里提示。只在 OpenAlex
-核对上的查不了撤稿声明，报告里写明没查。
+但题名对不上”两种。核对上之后再看撤稿：在 Crossref 核对上的，查一次 Crossref 有没有这篇的
+撤稿声明；只在 OpenAlex 核对上的，看 OpenAlex 记录里的撤稿标记。已撤稿的算必须处理；著录里
+已写明“已撤稿”或“RETRACTED”的不算，只在报告里提示。
 
 用法：
   python verify_references.py --input paper.md            格式检查 + 存在性检查（联网）
@@ -331,21 +331,25 @@ def decide(fmt: Format, noted: bool, timeout: float) -> tuple[str, str, str]:
                 )
             where = f"DOI {fmt.doi} 在 Crossref 未注册，在 OpenAlex 有记录"
         if result["title_match"]:
+            base = f"{where}，库中题名与著录题名一致"
             if via_openalex:
-                # 撤稿声明只在 Crossref 的更新记录里查得到，这条路径没查，依据里要写明。
-                return "verified", f"{where}，库中题名与著录题名一致；没查撤稿声明", ""
-            # 存在与题名都对上了，再看有没有撤稿声明：被撤稿的文献不查出来，等于放行。
-            base = f"DOI {fmt.doi} 在 Crossref 已注册，库中题名与著录题名一致"
-            updates = _academic_db.query_crossref_updates(fmt.doi, timeout=timeout)
-            retracted = updates["retracted"]
+                # 这条路径查不了 Crossref 的更新记录，撤稿看 OpenAlex 记录自带的标记：取记录
+                # 时一并带回，不多发请求。标记每晚重建一次，比 Crossref 的更新记录晚出现。
+                retracted = result["retracted"]
+                mark = how = "记录被 OpenAlex 标成了已撤稿"
+            else:
+                # 存在与题名都对上了，再看有没有撤稿声明：被撤稿的文献不查出来，等于放行。
+                updates = _academic_db.query_crossref_updates(fmt.doi, timeout=timeout)
+                retracted = updates["retracted"]
+                how = f"撤稿声明《{clip(updates['notice'], 60)}》"
+                mark = f"已有{how}"
             if not retracted:
                 return "verified", base, ""
-            notice = f"撤稿声明《{clip(updates['notice'], 60)}》"
             if noted:
-                return "retracted_noted", f"{base}；这篇文献已撤稿（{notice}），著录里已注明", ""
+                return "retracted_noted", f"{base}；这篇文献已撤稿（{how}），著录里已注明", ""
             return (
                 "retracted",
-                f"{base}，但已有{notice}",
+                f"{base}，但{mark}",
                 "请确认这条文献还要不要引：不引就删掉；确要引用（如为讨论撤稿本身），"
                 "在题名后面加注“（已撤稿）”后重新校验",
             )

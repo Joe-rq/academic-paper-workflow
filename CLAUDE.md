@@ -64,7 +64,7 @@ cd templates/journal-paper/slides && npm install && node compile.js
 
 ## 关键约定
 
-- **`validate` ≠ `verify` ≠ `audit`**：`validate`（`validate_citations.py`）查引文**编号**一致性，快、离线，build 前置；`verify`（`verify_references.py`）查参考文献**真实性**（GB/T 7714 格式合规 + 数据库存在性 + Crossref 撤稿记录），检测 AI 编造与引用未注明的已撤稿文献，评审阶段用；`audit`（`paper-evidence-audit`）查正文**断言是否被项目证据支持**（数字、比较、因果、文献归属），不查文献真假、不评写作质量。`verify_references.py` 内部复用 `validate_citations.validate`。
+- **`validate` ≠ `verify` ≠ `audit`**：`validate`（`validate_citations.py`）查引文**编号**一致性，快、离线，build 前置；`verify`（`verify_references.py`）查参考文献**真实性**（GB/T 7714 格式合规 + 数据库存在性 + 撤稿记录：Crossref 的撤稿声明、OpenAlex 记录里的撤稿标记），检测 AI 编造与引用未注明的已撤稿文献，评审阶段用；`audit`（`paper-evidence-audit`）查正文**断言是否被项目证据支持**（数字、比较、因果、文献归属），不查文献真假、不评写作质量。`verify_references.py` 内部复用 `validate_citations.validate`。
 - **研究账本**：`papers/<slug>/ledger.json` 由 `seed_paper.py` 生成，**不手编**；`audit` 用 `research-workflow/scripts/ledger_sources.py` 展开并校验 sha256，哈希失效判 `INCOMPLETE`。账本路径相对账本文件，不写绝对路径。
 - **脚本共享模块**：`_academic_db.py`（Crossref/OpenAlex 查询、DOI 提取、题名相似度、GB/T 7714 归一化）被 `verify_references.py` 等裸 import 复用。新校验脚本沿用同一模块，勿重复实现数据库查询。`_research_common.py` 同理，被 research-workflow 的四个脚本共用。
 - **扩展点**：新论文类型 → `templates/`；新研究类型 → `templates/research-project/standards/study-record.md` + `_research_common.py` 的 `TYPE_FIELDS` / `TYPE_REQUIRED`；新的分节写作指南 → `references/section-rhetorical-moves/`；新构建/校验脚本 → `scripts/` 并在 `SKILL.md` 命令表注册；新的阶段或委托 → `SKILL.md` 的 10 阶段路由表加行。

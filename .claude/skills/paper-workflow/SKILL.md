@@ -47,7 +47,7 @@ version: 2.0.0
 | `build-ppt` | 生成答辩 PPT（`slides/compile.js`） |
 | `watchdog` | 进度监控 + 对齐验证 |
 
-> **`validate` vs `verify`**：`validate`（`validate_citations.py`）查引文编号一致性；`verify`（`verify_references.py`）查参考文献真实性——Check A 格式合规（GB/T 7714 解析）+ Check B 存在性（Crossref/OpenAlex 在线核验）+ Check C 撤稿（查 Crossref 的更新记录：已撤稿算必须处理，著录里已写明“已撤稿”的不算，只提示）。中文无 DOI 文献无法机器完全检测，需人工知网核实。
+> **`validate` vs `verify`**：`validate`（`validate_citations.py`）查引文编号一致性；`verify`（`verify_references.py`）查参考文献真实性——Check A 格式合规（GB/T 7714 解析）+ Check B 存在性（Crossref/OpenAlex 在线核验）+ Check C 撤稿（Crossref 的更新记录里有撤稿声明，或只在 OpenAlex 核对上而它的记录被标成了已撤稿，都算必须处理；著录里已写明“已撤稿”的不算，只提示）。中文无 DOI 文献无法机器完全检测，需人工知网核实。
 
 ## 各阶段执行要点
 

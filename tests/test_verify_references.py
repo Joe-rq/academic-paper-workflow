@@ -37,7 +37,7 @@ import verify_references as vr  # noqa: E402
 
 CR_MISS = {"resolved": False, "title_match": False, "db_title": None}
 OA_MISS = {"hit": False, "db_title": None, "db_year": None}
-OA_DOI_MISS = {"resolved": False, "title_match": False, "db_title": None}
+OA_DOI_MISS = {"resolved": False, "title_match": False, "db_title": None, "retracted": False}
 # 剧本里的这个值在返回前换成查询传入的年份：命中而没写年份，就是“年份与著录一致”。
 ANY_YEAR = object()
 
@@ -54,8 +54,8 @@ def oa_hit(title, year=ANY_YEAR):
     return {"hit": True, "db_title": title, "db_year": year}
 
 
-def oa_doi_hit(title):
-    return {"resolved": True, "title_match": True, "db_title": title}
+def oa_doi_hit(title, retracted=False):
+    return {"resolved": True, "title_match": True, "db_title": title, "retracted": retracted}
 
 
 def oa_doi_mismatch(title=None):
@@ -761,11 +761,10 @@ class DecisionTest(Base):
         self.assertEqual((code, ref["status"]), (0, "verified"))
         self.assertEqual(
             ref["evidence"],
-            f"DOI {DOI_4} 在 Crossref 未注册，在 OpenAlex 有记录，库中题名与著录题名一致；"
-            "没查撤稿声明",
+            f"DOI {DOI_4} 在 Crossref 未注册，在 OpenAlex 有记录，库中题名与著录题名一致",
         )
         self.assertEqual(ref["action"], "")
-        # 先问 Crossref、再按 DOI 问 OpenAlex，到此为止：不按题名搜，也不查撤稿声明。
+        # 先问 Crossref、再按 DOI 问 OpenAlex，到此为止：不按题名搜，也不查 Crossref 的更新记录。
         self.assertEqual([call[0] for call in fake.calls], ["crossref", "openalex_doi"])
         self.assertEqual(fake.called("openalex_doi")[0][1:], ((DOI_4, title), {"timeout": 8.0}))
 
@@ -789,6 +788,33 @@ class DecisionTest(Base):
         self.assertEqual((code, ref["status"]), (1, "suspect"))
         self.assertIn(f"DOI {DOI_4} 在 Crossref 与 OpenAlex 都查不到，高度疑似编造", ref["evidence"])
         self.assertEqual(fake.keys("openalex_doi"), [DOI_4])
+
+    def test_openalex_retraction_flag_is_checked_without_another_request(self):
+        # 这条路径查不了 Crossref 的更新记录：撤稿看 OpenAlex 记录自带的标记，取记录时一并带回。
+        entry = BASE_ENTRIES[3]
+        title = "Language models are few-shot learners"
+        plans = {"crossref": {DOI_4: CR_MISS}}
+        plans["openalex_doi"] = {DOI_4: oa_doi_hit(title, retracted=True)}
+        code, ref, fake = self.one(entry, **plans)
+        self.assertEqual((code, ref["status"]), (1, "retracted"))
+        self.assertEqual(
+            ref["evidence"],
+            f"DOI {DOI_4} 在 Crossref 未注册，在 OpenAlex 有记录，库中题名与著录题名一致，"
+            "但记录被 OpenAlex 标成了已撤稿",
+        )
+        self.assertIn("在题名后面加注“（已撤稿）”", ref["action"])
+        self.assertEqual([call[0] for call in fake.calls], ["crossref", "openalex_doi"])
+
+        # 著录里已写明：只在报告里提示，不计入必须处理。
+        entry = BASE_ENTRIES[3].replace(title, f"{title}（已撤稿）")
+        code, ref, _ = self.one(entry, **plans)
+        self.assertEqual((code, ref["status"]), (0, "retracted_noted"))
+        self.assertEqual(
+            ref["evidence"],
+            f"DOI {DOI_4} 在 Crossref 未注册，在 OpenAlex 有记录，库中题名与著录题名一致；"
+            "这篇文献已撤稿（记录被 OpenAlex 标成了已撤稿），著录里已注明",
+        )
+        self.assertEqual(ref["action"], "")
 
     def test_openalex_doi_failure_is_not_evidence(self):
         entry = BASE_ENTRIES[3]
@@ -1277,21 +1303,61 @@ class OpenAlexLookupTest(unittest.TestCase):
         result = real_db.query_openalex_doi(self.ARXIV_DOI, self.TITLE)
         self.assertEqual(
             result,
-            {"resolved": True, "title_match": True, "db_title": "Attention Is All You Need"},
+            {
+                "resolved": True,
+                "title_match": True,
+                "db_title": "Attention Is All You Need",
+                "retracted": False,
+            },
         )
         other = "Scaling laws for neural language models"
         self.payload = {"title": other}
         result = real_db.query_openalex_doi(self.ARXIV_DOI, self.TITLE)
         self.assertEqual(
-            result, {"resolved": True, "title_match": False, "db_title": other}
+            result,
+            {
+                "resolved": True,
+                "title_match": False,
+                "db_title": other,
+                "retracted": False,
+            },
         )
+        # 题名与撤稿标记一次取回，不多发请求。
         self.assertEqual(
             self.requests,
             [
-                (f"{self.BY_DOI}{self.ARXIV_DOI}?select=title", self.PLAIN_REQUEST),
-                (f"{self.BY_DOI}{self.ARXIV_DOI}?select=title", self.PLAIN_REQUEST),
+                (
+                    f"{self.BY_DOI}{self.ARXIV_DOI}?select=title%2Cis_retracted",
+                    self.PLAIN_REQUEST,
+                ),
+                (
+                    f"{self.BY_DOI}{self.ARXIV_DOI}?select=title%2Cis_retracted",
+                    self.PLAIN_REQUEST,
+                ),
             ],
         )
+
+    def test_retraction_flag_is_read_strictly(self):
+        # OpenAlex 的 is_retracted 是布尔值；缺失或不是 True 都按“没标撤稿”处理。
+        for payload, retracted in (
+            ({"title": self.TITLE, "is_retracted": True}, True),
+            ({"title": self.TITLE, "is_retracted": False}, False),
+            ({"title": self.TITLE}, False),
+            ({"title": self.TITLE, "is_retracted": "true"}, False),
+            ({"title": self.TITLE, "is_retracted": 1}, False),
+        ):
+            with self.subTest(payload=payload):
+                self.payload = payload
+                result = real_db.query_openalex_doi(self.ARXIV_DOI, self.TITLE)
+                self.assertEqual(
+                    result,
+                    {
+                        "resolved": True,
+                        "title_match": True,
+                        "db_title": self.TITLE,
+                        "retracted": retracted,
+                    },
+                )
 
     def test_not_found_and_records_without_a_usable_title(self):
         self.payload = {}  # 404 时传输层返回的空对象
@@ -1308,7 +1374,12 @@ class OpenAlexLookupTest(unittest.TestCase):
                 self.payload = payload
                 self.assertEqual(
                     real_db.query_openalex_doi(self.ARXIV_DOI, self.TITLE),
-                    {"resolved": True, "title_match": False, "db_title": None},
+                    {
+                        "resolved": True,
+                        "title_match": False,
+                        "db_title": None,
+                        "retracted": False,
+                    },
                 )
         # 著录里没切出题名时，库中题名照常带回，只是没法比对。
         self.payload = {"title": self.TITLE}
@@ -1316,7 +1387,13 @@ class OpenAlexLookupTest(unittest.TestCase):
             with self.subTest(title=title):
                 result = real_db.query_openalex_doi(self.ARXIV_DOI, title)
                 self.assertEqual(
-                    result, {"resolved": True, "title_match": False, "db_title": self.TITLE}
+                    result,
+                    {
+                        "resolved": True,
+                        "title_match": False,
+                        "db_title": self.TITLE,
+                        "retracted": False,
+                    },
                 )
 
     def test_empty_doi_makes_no_request(self):
@@ -1333,10 +1410,10 @@ class OpenAlexLookupTest(unittest.TestCase):
             self.requests,
             [
                 (
-                    f"{self.BY_DOI}10.1000/a%281%29%3Fb%20c?select=title&api_key=k1+x%2F2",
+                    f"{self.BY_DOI}10.1000/a%281%29%3Fb%20c?select=title%2Cis_retracted&api_key=k1+x%2F2",
                     {"timeout": 3.5, "interval": None},
                 ),
-                (f"{self.BY_DOI}{self.ARXIV_DOI}?select=title", self.PLAIN_REQUEST),
+                (f"{self.BY_DOI}{self.ARXIV_DOI}?select=title%2Cis_retracted", self.PLAIN_REQUEST),
             ],
         )
 

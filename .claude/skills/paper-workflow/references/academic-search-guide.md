@@ -70,7 +70,7 @@
 - 遇到 429 先看响应头 `Retry-After`，有就等够秒数再发；没有就按指数退避（exponential backoff）：OpenAlex 官方示例是等 1、2、4、8、16 秒，最多重试 5 次，每次请求设 30 秒超时；Crossref 的说法是等一会儿，降低速率或减少并发后再发。
 - 429 以外的 4xx 不要重试，按 §2–§4 的错误表改请求。403 多半是被封或没有权限。
 
-**本工作流的校验脚本**：参考文献真实性校验脚本（`verify_references.py`）只调用 Crossref 与 OpenAlex 两个接口。它认两个可选的环境变量：`OPENALEX_API_KEY` 放 OpenAlex 的 key，`CROSSREF_MAILTO` 放给 Crossref 的联系邮箱；设上以后请求按上表后两档的速率走，校验更快也更稳，不设则都落在最慢的一档，还要和别人分额度。校验报告里的“未搜到”只说明这两个接口没有匹配的记录，不等于文献不存在，对中文文献更是如此（见 §0、§8）。带 DOI、在 Crossref 里核对一致的条目，脚本还会到 Crossref 查这篇有没有撤稿声明（更新记录里类型为撤稿的那一类；更正、关注声明不报，请求见文末依据第 41 条）：有而著录里没写明的算必须处理，写了“已撤稿”或“RETRACTED”的只在报告里提示。这一步走 Crossref 的列表接口，匿名每秒 1 次（见上表），所以带 DOI 的条目多这一步要等一等。
+**本工作流的校验脚本**：参考文献真实性校验脚本（`verify_references.py`）只调用 Crossref 与 OpenAlex 两个接口。它认两个可选的环境变量：`OPENALEX_API_KEY` 放 OpenAlex 的 key，`CROSSREF_MAILTO` 放给 Crossref 的联系邮箱；设上以后请求按上表后两档的速率走，校验更快也更稳，不设则都落在最慢的一档，还要和别人分额度。校验报告里的“未搜到”只说明这两个接口没有匹配的记录，不等于文献不存在，对中文文献更是如此（见 §0、§8）。带 DOI、在 Crossref 里核对一致的条目，脚本还会到 Crossref 查这篇有没有撤稿声明（更新记录里类型为撤稿的那一类；更正、关注声明不报，请求见文末依据第 41 条）：有而著录里没写明的算必须处理，写了“已撤稿”或“RETRACTED”的只在报告里提示。这一步走 Crossref 的列表接口，匿名每秒 1 次（见上表），所以带 DOI 的条目多这一步要等一等。只在 OpenAlex 里核对一致的条目（如 arXiv 的 DOI），看 OpenAlex 记录自带的撤稿标记，不多发请求；作者自己撤回的预印本不在这个标记里，脚本不报（见 §7.1）。
 
 ## 2. OpenAlex API
 
@@ -343,7 +343,7 @@ curl "https://export.arxiv.org/api/query?id_list=1706.03762&max_results=1"
 | 标为开放获取的链接，取回的不一定是 PDF | 从 OpenAlex 标为开放获取、带 PDF 链接的作品里随机抽十条，逐个请求 `best_oa_location.pdf_url`：7 个是 PDF（文件开头为 `%PDF-`），2 个是返回 403 的网页，1 个 TLS 握手超时 | `open_access.is_oa`、`has_pdf_url` 只是线索。下载后看文件开头，再记“已获取全文” |
 | Semantic Scholar 不带 key 能不能用，要看当天 | 对检索接口试了三次，回的都是 429；换成按 DOI、按 arXiv 号逐条取，隔几秒重试三轮，九次里八次 429、一次 404。§3 记的 2026-11-30 那天，按 DOI 取详情是通的 | 别把它排在必经的一步上，先走 OpenAlex 与 Crossref。429 是被限流，不是检索式写错了 |
 
-**这些结果与校验的关系**：校验脚本对带 DOI 的条目先问 Crossref，DOI 查得到、题名也对得上才判“已核实”；Crossref 里没有的（如登记在 DataCite 的 arXiv DOI），再按 DOI 到 OpenAlex 取一次，题名对得上同样判“已核实”，并在依据里写明没查撤稿声明；两边都没有才判“DOI 不存在”。按 DOI 取单条不计 OpenAlex 的额度（官方的费用说明把它列为免费，2026-12-03 实测响应头里这次用掉的积分也是 0；请求见文末依据第 52 条）。没有 DOI 的条目拿题名到 OpenAlex 搜，题名相近并且发表年份与著录相同才判“已核实”；年份不同，或库里没登记年份，归“需人工核实”，不阻断。这样上表“题名一字不差，也可能是另一篇”那种情况拦得住，但作者和出处仍然没对，在线发表与印刷期不在同一年的论文也会落到“需人工核实”。所以没有 DOI 的条目，作者要自己再对一遍作者、出处与年份。
+**这些结果与校验的关系**：校验脚本对带 DOI 的条目先问 Crossref，DOI 查得到、题名也对得上才判“已核实”；Crossref 里没有的（如登记在 DataCite 的 arXiv DOI），再按 DOI 到 OpenAlex 取一次，题名对得上、记录也没被标成已撤稿才判“已核实”，被标成的与 Crossref 查到撤稿声明同样处理；两边都没有才判“DOI 不存在”。撤稿看的是 OpenAlex 记录里的 `is_retracted`：Retraction Watch 数据库把这个 DOI 列为已撤稿且没有恢复，或 Crossref、PubMed 记有它的撤稿，或题名以“Retracted”开头；这个标记每晚重建一次，比 Crossref 的更新记录晚出现。作者自己撤回的预印本不在这个标记里（OpenAlex 另记在 `is_pulled` 上，脚本不看），所以引 arXiv 预印本前，还要到 arXiv 的页面看一眼有没有撤回（Work attributes、Pulled works；实测取回一条被标撤稿的 arXiv 记录，请求见文末依据第 54 条）。按 DOI 取单条不计 OpenAlex 的额度（官方的费用说明把它列为免费，2026-12-03 实测响应头里这次用掉的积分也是 0；请求见文末依据第 52 条）。没有 DOI 的条目拿题名到 OpenAlex 搜，题名相近并且发表年份与著录相同才判“已核实”；年份不同，或库里没登记年份，归“需人工核实”，不阻断。这样上表“题名一字不差，也可能是另一篇”那种情况拦得住，但作者和出处仍然没对，在线发表与印刷期不在同一年的论文也会落到“需人工核实”。所以没有 DOI 的条目，作者要自己再对一遍作者、出处与年份。
 
 ---
 
@@ -358,7 +358,7 @@ curl "https://export.arxiv.org/api/query?id_list=1706.03762&max_results=1"
 | OpenAlex 未收录的中文期刊 | ◐ 需人工核实（知网/万方） | 可用，但人工核实成本高 |
 | 政策文件、课程标准 `[S]`/`[Z]` | — 跳过（不可库验） | 务必标注准确出处（文号、发布机关） |
 | **AI 编造的文献**（DOI 指向另一篇 / DOI 不存在） | ⚠️❌ 自动检出 | **绝不引用未经检索确认的文献** |
-| **已撤稿的文献**（带 DOI，Crossref 有撤稿声明） | ⚠️❌ 自动检出，算必须处理 | 不引；确要引（如为讨论撤稿本身），在题名后加注“（已撤稿）”后重新校验 |
+| **已撤稿的文献**（带 DOI；Crossref 有撤稿声明，或 OpenAlex 的记录被标成了已撤稿） | ⚠️❌ 自动检出，算必须处理 | 不引；确要引（如为讨论撤稿本身），在题名后加注“（已撤稿）”后重新校验 |
 
 **铁律**：任何由 AI 生成的参考文献，**必须经过上述数据库检索确认存在**后才能写入论文。无法确认的，标"需人工核实"并实际去知网核实——绝不可凭"看起来合理"就采用。
 
@@ -664,3 +664,5 @@ Aut_Sci_Download 不是 MCP 服务，是 CLI 脚本。在 Claude Code 对话中�
 50. ARXIV. arXiv API[DB/OL]. [2026-12-03]. http://export.arxiv.org/api/query?search_query=all:%22flipped%20classroom%22%20AND%20all:meta&max_results=10.
 51. DATACITE. DataCite REST API[DB/OL]. [2026-12-03]. https://api.datacite.org/dois/10.48550/arXiv.1706.03762.
 52. OPENALEX. OpenAlex API[DB/OL]. [2026-12-03]. https://api.openalex.org/works/https://doi.org/10.48550/arXiv.1706.03762.
+53. OPENALEX. OpenAlex Help: Pulled works[EB/OL]. [2026-12-03]. https://help.openalex.org/data/works/pulled/.
+54. OPENALEX. OpenAlex API[DB/OL]. [2026-12-03]. https://api.openalex.org/works/https://doi.org/10.48550/arXiv.2306.08997.
