@@ -1520,6 +1520,13 @@ class ScenarioTest(Base):
         text = out.getvalue()
         self.assertIn("汇总：共 5 条，可核实 5 条，已核实 0，已撤稿 0，疑似编造 0，需人工处理 5（需人工核实 0，接口不可用 5），跳过 0，格式错误 0。", text)
         self.assertIn("注意：[1] [2] [3] [4] [5] 共 5 条因接口不可用没能核实", text)
+        # 这一行还点明 OpenAlex 匿名额度用尽时的情形和出路。
+        self.assertIn(
+            "注意：[1] [2] [3] [4] [5] 共 5 条因接口不可用没能核实，不能算通过；请稍后重新运行，"
+            "或先人工核对。OpenAlex 的匿名额度每天有限，用完时会一直这样：等额度重置，"
+            "或设置 OPENALEX_API_KEY 后再跑。",
+            text,
+        )
         self.assertIn("结论：没有必须处理的问题；有 5 条因接口不可用没能核实，不能算通过。", text)
         self.assertEqual(text.count("    接口不可用："), 5)
 

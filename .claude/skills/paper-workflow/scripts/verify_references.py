@@ -533,6 +533,8 @@ def render_text(report: dict, missing: list[int], uncited: list[int]) -> str:
         lines.append(
             f"注意：{' '.join(offline_numbers)} 共 {len(offline_numbers)} 条因接口不可用没能核实，"
             "不能算通过；请稍后重新运行，或先人工核对。"
+            "OpenAlex 的匿名额度每天有限，用完时会一直这样：等额度重置，或设置 "
+            "OPENALEX_API_KEY 后再跑。"
         )
     lines.append(conclude(report))
     return "\n".join(lines)
