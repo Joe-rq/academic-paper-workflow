@@ -238,7 +238,8 @@ def query_crossref_doi(
 ) -> dict:
     """按 DOI 查 Crossref，返回 resolved / title_match / db_title 三个键。
 
-    resolved=False 表示 DOI 未注册；resolved=True 时 db_title 是库中第一个题名
+    resolved=False 表示 Crossref 里没有这个 DOI，不等于它未注册（arXiv 一类的 DOI
+    登记在别的机构）；resolved=True 时 db_title 是库中第一个题名
     （没有则 None），title_match 表示库中题名和传入的 title 算不算同一个题名。
     title 为 None 或空串时 title_match 为 False，db_title 照常返回。
     接口不可用时 ApiUnavailable 原样向外传播，由调用方归为"接口不可用"。
@@ -256,7 +257,7 @@ def query_crossref_doi(
     if "@" in mailto:
         url += "?" + urllib.parse.urlencode({"mailto": mailto})
     data = _http_get_json(url) if timeout is None else _http_get_json(url, timeout)
-    # 404 时传输层返回空对象，即 DOI 未注册。
+    # 404 时传输层返回空对象，即 Crossref 里没有这个 DOI。
     if not isinstance(data, dict) or not data:
         return unresolved
     db_title = _first_title(data.get("message"))
@@ -390,6 +391,7 @@ def query_openalex_doi(doi: str, title: str | None, timeout: float | None = None
     timeout 是单次请求的超时秒数；不传时用传输层的默认超时。
     """
     unresolved = {"resolved": False, "title_match": False, "db_title": None}
+    # 空 DOI 不发请求，理由同 query_crossref_doi：/works/ 后面什么都没有时打到的是列表接口。
     if not doi:
         return unresolved
     # DOI 是这条记录的 ID，跟在 /works/ 后面；只取题名，别的字段用不上。

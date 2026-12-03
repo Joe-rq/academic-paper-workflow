@@ -73,23 +73,25 @@ cd templates/journal-paper/slides && npm install && node compile.js
 
 `_academic_db.py` 走 OpenAlex/Crossref 两库，**以英文为主**；知网/维普无开放 API，万方有官方接口但要自备 key、可能收费，闭源 CSSCI 全文也不可程序化检索。这是本框架在中文文献场景下的**结构性短板**，无法靠改代码补齐。
 
-两个补丁都是**用户侧可选配置**，本仓库不预装、不通过代码强制依赖：
+这几个补丁都是**用户侧可选配置**，本仓库不预装、不通过代码强制依赖：
 
 | 补丁 | 解决什么 | 位置 | 形态 |
 |------|---------|------|------|
 | **秘塔 MCP** | 中文文献**发现** | 用户 `~/.claude.json` / `.mcp.json` | 远程 HTTP MCP |
 | **Aut_Sci_Download** | 查到后**下载全文 PDF**（含知网） | 用户本地克隆 | Python CLI + Claude Code skill |
+| **万方官方 skill** | 中文文献检索（期刊、学位论文、标准等） | 环境变量 `WFDATA_APP_KEY` | 官方 skill；仓库无开源许可证，额度与收费以官方为准 |
+| **paper-search-mcp** | 多库检索与开放全文下载 | 用户本地安装 | MCP / 命令行 / skill |
 
 **作为本仓库内工作的 AI，你需要在以下场景主动提醒用户**（不要默默跳过中文文献的覆盖问题）：
 
-1. 用户在 Stage 3 抱怨找不到中文文献，或检索结果以英文为主时 → 引导其按 `README.md` "可选增强" 配置秘塔 MCP
+1. 用户在 Stage 3 抱怨找不到中文文献，或检索结果以英文为主时 → 引导其按 `README.md` "可选增强" 配置秘塔 MCP，或万方官方 skill
 2. 用户在 Stage 3 查到 DOI 但拿不到全文 → 引导其安装 [Aut_Sci_Download](https://github.com/ShZhao27208/Aut_Sci_Download)，按 DOI 自动路由下载
 3. 用户想搜知网中文论文 → 引导其用 Aut_Sci_Download 的 `cnki_download.py`（需高校 FSSO/WebVPN 账号），或人工检索
-4. 用户问"为什么 verify 把我的中文参考文献全标成需人工核实" → 解释这是 OpenAlex 覆盖问题，不是 bug；秘塔/Aut_Sci_Download **都不能**喂给 verify
+4. 用户问"为什么 verify 把我的中文参考文献全标成需人工核实" → 解释这是 OpenAlex 覆盖问题，不是 bug；秘塔、万方官方 skill、Aut_Sci_Download、paper-search-mcp **都不能**喂给 verify
 5. 用户尝试把秘塔结果直接写入 `refs/` 当参考文献 → 阻止：秘塔返回 URL+摘要，没有 DOI 主键，必须回到原期刊/数据库人工核对题录
-6. 用户提议"把秘塔/Aut_Sci_Download 加进 `_academic_db.py`" → 推回：见 `references/academic-search-guide.md` §9.6 / §10.6，会破坏校验逻辑
+6. 用户提议"把秘塔、万方官方 skill、Aut_Sci_Download、paper-search-mcp 加进 `_academic_db.py`" → 推回：见 `references/academic-search-guide.md` §9.6 / §10.6，会破坏校验逻辑
 
-**不要**主动在仓库代码里加这两个工具的依赖、`.mcp.json` 默认配置、或在脚本里硬编码调用——它们的位置永远在"用户客户端配置 + 文档引导"层，不在框架代码层。完整边界与故障排查见 `.claude/skills/paper-workflow/references/academic-search-guide.md` §9（秘塔）和 §10（Aut_Sci_Download）。
+**不要**主动在仓库代码里加这些工具的依赖、`.mcp.json` 默认配置、或在脚本里硬编码调用——它们的位置永远在"用户客户端配置 + 文档引导"层，不在框架代码层。完整边界与故障排查见 `.claude/skills/paper-workflow/references/academic-search-guide.md` §9（秘塔）和 §10（Aut_Sci_Download）。
 
 ## 规范
 
