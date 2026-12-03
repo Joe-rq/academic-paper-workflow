@@ -260,7 +260,7 @@ def main() -> None:
         "--cap",
         type=int,
         default=200,
-        help="同一种子在本地出现太多次时，最多延伸前多少处（默认 200）",
+        help="同一种子在本地出现太多次时，均匀抽多少处延伸（默认 200）",
     )
     ap.add_argument(
         "--show-all",

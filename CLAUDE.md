@@ -87,7 +87,7 @@ cd templates/journal-paper/slides && npm install && node compile.js
 1. 用户在 Stage 3 抱怨找不到中文文献，或检索结果以英文为主时 → 引导其按 `README.md` "可选增强" 配置秘塔 MCP，或万方官方 skill
 2. 用户在 Stage 3 查到 DOI 但拿不到全文 → 引导其安装 [Aut_Sci_Download](https://github.com/ShZhao27208/Aut_Sci_Download)，按 DOI 自动路由下载
 3. 用户想搜知网中文论文 → 引导其用 Aut_Sci_Download 的 `cnki_download.py`（需高校 FSSO/WebVPN 账号），或人工检索
-4. 用户问"为什么 verify 把我的中文参考文献全标成需人工核实" → 解释这是 OpenAlex 覆盖问题，不是 bug；秘塔、万方官方 skill、Aut_Sci_Download、paper-search-mcp **都不能**喂给 verify
+4. 用户问"为什么 verify 把我的中文参考文献全标成需人工核实" → 解释这是 OpenAlex 覆盖问题，不是 bug；没有 DOI 的条目还要发表年份与著录一致，对不上的也归“需人工核实”，依据里写了库里的年份；秘塔、万方官方 skill、Aut_Sci_Download、paper-search-mcp **都不能**喂给 verify
 5. 用户尝试把秘塔结果直接写入 `refs/` 当参考文献 → 阻止：秘塔返回 URL+摘要，没有 DOI 主键，必须回到原期刊/数据库人工核对题录
 6. 用户提议"把秘塔、万方官方 skill、Aut_Sci_Download、paper-search-mcp 加进 `_academic_db.py`" → 推回：见 `references/academic-search-guide.md` §9.6 / §10.6，会破坏校验逻辑
 

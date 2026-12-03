@@ -589,7 +589,7 @@ def main(argv: list[str] | None = None) -> int:
     except KeyboardInterrupt:
         print("校验被中断，没有完成", file=sys.stderr)
         return 2
-    except BaseException as exc:  # 规格要求任何路径都只能以 0、1、2 退出
+    except BaseException as exc:  # 任何路径都以退出码收尾（0、1、2、3），不把异常抛给作者
         print(f"校验没能完成（{describe(exc)}）", file=sys.stderr)
         return 2
 
