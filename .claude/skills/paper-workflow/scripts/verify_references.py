@@ -344,6 +344,13 @@ def decide(fmt: Format, noted: bool, timeout: float) -> tuple[str, str, str]:
                 how = f"撤稿声明《{clip(updates['notice'], 60)}》"
                 mark = f"已有{how}"
             if not retracted:
+                if via_openalex and result["pulled"]:
+                    return (
+                        "manual",
+                        f"{base}，但 OpenAlex 记录显示该作品已下架（is_pulled）；这不等同于已撤稿",
+                        "请到原始发布页面确认是作者撤回，还是出版者、托管方下架，"
+                        "并核对是否应改引其他版本",
+                    )
                 return "verified", base, ""
             if noted:
                 return "retracted_noted", f"{base}；这篇文献已撤稿（{how}），著录里已注明", ""

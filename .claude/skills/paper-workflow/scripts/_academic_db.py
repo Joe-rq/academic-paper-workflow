@@ -5,8 +5,8 @@
 1. 用 normalize_reference 把 GB/T 7714 文献整理成统一写法，再用 extract_doi 取 DOI；
 2. 有 DOI：调 query_crossref_doi，拿返回的 title_match 核对库中题名；对得上的再调
    query_crossref_updates，看这篇有没有撤稿声明；Crossref 里没有的 DOI 再调
-   query_openalex_doi，到 OpenAlex 按 DOI 取一次，拿返回的 retracted 看这篇有没有被标成
-   撤稿；
+   query_openalex_doi，到 OpenAlex 按 DOI 取一次，拿返回的 retracted 看有没有被标成撤稿，
+   再拿 pulled 看有没有作者撤回、出版者或托管方下架的标记；
 3. 没有 DOI：调 query_openalex_title 按题名搜索，拿返回的 db_year 核对发表年份。
 
 据此调用方把文献归为"已核实 / DOI 不存在 / DOI 真实但题名不符 / 已撤稿 / 库里没搜到 /
@@ -381,25 +381,31 @@ def query_openalex_title(
 
 
 def query_openalex_doi(doi: str, title: str | None, timeout: float | None = None) -> dict:
-    """按 DOI 从 OpenAlex 取一条记录，返回 resolved / title_match / db_title / retracted 四个键。
+    """按 DOI 从 OpenAlex 取一条记录，返回 resolved / title_match / db_title / retracted / pulled。
 
     用在 Crossref 里查不到的 DOI 上：DOI 不都登记在 Crossref（arXiv 的预印本登记在
     DataCite），Crossref 查不到不等于 DOI 是编的。前三个键的含义与 query_crossref_doi
     的返回值相同。retracted 是这条记录的 is_retracted：Retraction Watch 把这个 DOI 列为
     已撤稿且没有恢复，或 Crossref、PubMed 记有它的撤稿，或题名以“Retracted”开头时为
-    True。作者自己撤回的预印本不在其中，OpenAlex 把它们记在另一个字段 is_pulled 上，
-    这里不看。题名为 None 或空串时 title_match 是 False，db_title 照常返回。
+    True。pulled 是 is_pulled：作者撤回、出版者或托管方下架时为 True，只作人工核实线索，
+    不等同于已撤稿。题名为 None 或空串时 title_match 是 False，db_title 照常返回。
     取单条不计额度：2026-12-03 实测响应头里的 x-ratelimit-credits-used 是 0，与
     OpenAlex 帮助中心的费用说明一致。
     接口不可用时 ApiUnavailable 原样向外传播。
     timeout 是单次请求的超时秒数；不传时用传输层的默认超时。
     """
-    unresolved = {"resolved": False, "title_match": False, "db_title": None, "retracted": False}
+    unresolved = {
+        "resolved": False,
+        "title_match": False,
+        "db_title": None,
+        "retracted": False,
+        "pulled": False,
+    }
     # 空 DOI 不发请求，理由同 query_crossref_doi：/works/ 后面什么都没有时打到的是列表接口。
     if not doi:
         return unresolved
-    # DOI 是这条记录的 ID，跟在 /works/ 后面；只取题名和撤稿标记，别的字段用不上。
-    params: dict[str, str] = {"select": "title,is_retracted"}
+    # DOI 是这条记录的 ID，跟在 /works/ 后面；只取题名、撤稿和下架标记，别的字段用不上。
+    params: dict[str, str] = {"select": "title,is_retracted,is_pulled"}
     api_key = os.environ.get("OPENALEX_API_KEY", "").strip()
     if api_key:
         params["api_key"] = api_key
@@ -423,6 +429,8 @@ def query_openalex_doi(doi: str, title: str | None, timeout: float | None = None
         "db_title": db_title,
         # 只认布尔值 True：字段缺失或类型不对，都当没标撤稿。
         "retracted": data.get("is_retracted") is True,
+        # 下架标记同样只认布尔值 True；它只触发人工核实，不等同于已撤稿。
+        "pulled": data.get("is_pulled") is True,
     }
 
 

@@ -37,7 +37,13 @@ import verify_references as vr  # noqa: E402
 
 CR_MISS = {"resolved": False, "title_match": False, "db_title": None}
 OA_MISS = {"hit": False, "db_title": None, "db_year": None}
-OA_DOI_MISS = {"resolved": False, "title_match": False, "db_title": None, "retracted": False}
+OA_DOI_MISS = {
+    "resolved": False,
+    "title_match": False,
+    "db_title": None,
+    "retracted": False,
+    "pulled": False,
+}
 # 剧本里的这个值在返回前换成查询传入的年份：命中而没写年份，就是“年份与著录一致”。
 ANY_YEAR = object()
 
@@ -54,8 +60,14 @@ def oa_hit(title, year=ANY_YEAR):
     return {"hit": True, "db_title": title, "db_year": year}
 
 
-def oa_doi_hit(title, retracted=False):
-    return {"resolved": True, "title_match": True, "db_title": title, "retracted": retracted}
+def oa_doi_hit(title, retracted=False, pulled=False):
+    return {
+        "resolved": True,
+        "title_match": True,
+        "db_title": title,
+        "retracted": retracted,
+        "pulled": pulled,
+    }
 
 
 def oa_doi_mismatch(title=None):
@@ -816,6 +828,29 @@ class DecisionTest(Base):
         )
         self.assertEqual(ref["action"], "")
 
+    def test_openalex_pulled_flag_is_manual_and_retraction_takes_precedence(self):
+        entry = BASE_ENTRIES[3]
+        title = "Language models are few-shot learners"
+        plans = {"crossref": {DOI_4: CR_MISS}}
+        plans["openalex_doi"] = {DOI_4: oa_doi_hit(title, pulled=True)}
+        code, ref, fake = self.one(entry, **plans)
+        self.assertEqual((code, ref["status"]), (0, "manual"))
+        self.assertEqual(
+            ref["evidence"],
+            f"DOI {DOI_4} 在 Crossref 未注册，在 OpenAlex 有记录，库中题名与著录题名一致，"
+            "但 OpenAlex 记录显示该作品已下架（is_pulled）；这不等同于已撤稿",
+        )
+        self.assertEqual(
+            ref["action"],
+            "请到原始发布页面确认是作者撤回，还是出版者、托管方下架，并核对是否应改引其他版本",
+        )
+        self.assertEqual([call[0] for call in fake.calls], ["crossref", "openalex_doi"])
+
+        # 两个标记同时为 True 时仍按已撤稿处理，不能降成人工核实。
+        plans["openalex_doi"] = {DOI_4: oa_doi_hit(title, retracted=True, pulled=True)}
+        code, ref, _ = self.one(entry, **plans)
+        self.assertEqual((code, ref["status"]), (1, "retracted"))
+
     def test_openalex_doi_failure_is_not_evidence(self):
         entry = BASE_ENTRIES[3]
         # 接口不可用：这条没核实完，归“接口不可用”，退出码 3。
@@ -1308,6 +1343,7 @@ class OpenAlexLookupTest(unittest.TestCase):
                 "title_match": True,
                 "db_title": "Attention Is All You Need",
                 "retracted": False,
+                "pulled": False,
             },
         )
         other = "Scaling laws for neural language models"
@@ -1320,18 +1356,19 @@ class OpenAlexLookupTest(unittest.TestCase):
                 "title_match": False,
                 "db_title": other,
                 "retracted": False,
+                "pulled": False,
             },
         )
-        # 题名与撤稿标记一次取回，不多发请求。
+        # 题名、撤稿与下架标记一次取回，不多发请求。
         self.assertEqual(
             self.requests,
             [
                 (
-                    f"{self.BY_DOI}{self.ARXIV_DOI}?select=title%2Cis_retracted",
+                    f"{self.BY_DOI}{self.ARXIV_DOI}?select=title%2Cis_retracted%2Cis_pulled",
                     self.PLAIN_REQUEST,
                 ),
                 (
-                    f"{self.BY_DOI}{self.ARXIV_DOI}?select=title%2Cis_retracted",
+                    f"{self.BY_DOI}{self.ARXIV_DOI}?select=title%2Cis_retracted%2Cis_pulled",
                     self.PLAIN_REQUEST,
                 ),
             ],
@@ -1356,8 +1393,23 @@ class OpenAlexLookupTest(unittest.TestCase):
                         "title_match": True,
                         "db_title": self.TITLE,
                         "retracted": retracted,
+                        "pulled": False,
                     },
                 )
+
+    def test_pulled_flag_is_read_strictly(self):
+        # is_pulled 同样只认布尔值 True；缺字段时按没标下架处理。
+        for payload, pulled in (
+            ({"title": self.TITLE, "is_pulled": True}, True),
+            ({"title": self.TITLE, "is_pulled": False}, False),
+            ({"title": self.TITLE}, False),
+            ({"title": self.TITLE, "is_pulled": "true"}, False),
+            ({"title": self.TITLE, "is_pulled": 1}, False),
+        ):
+            with self.subTest(payload=payload):
+                self.payload = payload
+                result = real_db.query_openalex_doi(self.ARXIV_DOI, self.TITLE)
+                self.assertEqual(result.get("pulled"), pulled)
 
     def test_not_found_and_records_without_a_usable_title(self):
         self.payload = {}  # 404 时传输层返回的空对象
@@ -1379,6 +1431,7 @@ class OpenAlexLookupTest(unittest.TestCase):
                         "title_match": False,
                         "db_title": None,
                         "retracted": False,
+                        "pulled": False,
                     },
                 )
         # 著录里没切出题名时，库中题名照常带回，只是没法比对。
@@ -1393,6 +1446,7 @@ class OpenAlexLookupTest(unittest.TestCase):
                         "title_match": False,
                         "db_title": self.TITLE,
                         "retracted": False,
+                        "pulled": False,
                     },
                 )
 
@@ -1410,10 +1464,10 @@ class OpenAlexLookupTest(unittest.TestCase):
             self.requests,
             [
                 (
-                    f"{self.BY_DOI}10.1000/a%281%29%3Fb%20c?select=title%2Cis_retracted&api_key=k1+x%2F2",
+                    f"{self.BY_DOI}10.1000/a%281%29%3Fb%20c?select=title%2Cis_retracted%2Cis_pulled&api_key=k1+x%2F2",
                     {"timeout": 3.5, "interval": None},
                 ),
-                (f"{self.BY_DOI}{self.ARXIV_DOI}?select=title%2Cis_retracted", self.PLAIN_REQUEST),
+                (f"{self.BY_DOI}{self.ARXIV_DOI}?select=title%2Cis_retracted%2Cis_pulled", self.PLAIN_REQUEST),
             ],
         )
 
