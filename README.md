@@ -1,8 +1,33 @@
 # Academic Paper Workflow
 
 [![CI](https://github.com/Joe-rq/academic-paper-workflow/actions/workflows/ci.yml/badge.svg)](https://github.com/Joe-rq/academic-paper-workflow/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)](https://www.python.org/downloads/)
 
-从研究到论文的中文学术工作流框架：研究优先用 `research-workflow`，写论文用 `paper-workflow`。
+从研究简报到投稿归档的中文学术工作流。研究账本把每条假设、冻结判据、研究记录和结论接到论文断言；证据审计检查正文断言是否被这些证据支持；多 agent 评审和修改验收分开把关；参考文献核验再查 GB/T 7714 格式、Crossref/OpenAlex 里是否真实存在、以及有没有撤稿记录。用来拦住 AI 编造的文献，也拦住引用了却没有注明的已撤稿文献。
+
+论文里的数字从账本取，叙事由作者写。手上有研究线，用 `research-workflow`；只写一篇论文，用 `paper-workflow`。
+
+## 从研究到投稿
+
+```mermaid
+---
+config:
+  flowchart:
+    wrappingWidth: 280
+    minNodeWidth: 0
+    rankSpacing: 36
+    nodeSpacing: 20
+    padding: 8
+---
+flowchart LR
+  research["研究环<br/>简报 → 假设与冻结判据<br/>研究记录 → 三态结论"] --> ledger["研究账本<br/>ledger.json"]
+  paperOnly["只写论文"] --> draft["draft/paper.md"]
+  ledger --> draft
+  draft --> checks["证据审计<br/>多 agent 评审与修改<br/>文献核验：编造与撤稿"] --> docx["md → docx"]
+```
+
+研究环把简报、假设、研究记录和三态结论收成 `ledger.json`。只写论文从 `paper-workflow init` 进入 `draft/paper.md`。两条路在投稿前都经过证据审计、多 agent 评审与修改验收、参考文献核验，再构建 docx。证伪的假设留在账本里；假设如何演进，见下方「研究环（研究优先）」。
 
 ## 两种用法
 
@@ -12,6 +37,26 @@
 | 只想写一篇论文 | `/paper-workflow init` | 10 阶段成文链 |
 
 两者共用证据审计与构建链；研究项目里的论文仍是标准 `paper-workflow` 项目。
+
+## 快速开始
+
+五个 skill 都在 `.claude/skills/`。用 [Claude Code](https://code.claude.com/docs/en/overview) 打开本仓库后，下面的斜杠命令即可用。构建和校验脚本需要 Python 3.11+ 与 [uv](https://docs.astral.sh/uv/getting-started/installation/)。
+
+```bash
+git clone https://github.com/Joe-rq/academic-paper-workflow.git
+cd academic-paper-workflow
+uv sync --locked
+```
+
+```text
+# 研究优先：建科研项目
+/research-workflow init -n "研究项目名" --question "一句话研究问题"
+
+# 只写论文：建论文项目
+/paper-workflow init -n "论文标题" -t journal-paper
+```
+
+研究项目先填 `brief.md`，再走 `hypo` → `freeze` → `study` → `conclude` → `check` → `paper`。只写论文则从 `brainstorm` 进入下面的 10 阶段。
 
 ## 特点
 
@@ -26,23 +71,6 @@
 - **防 AI 编造参考文献** —— `verify` 对每条参考文献做 GB/T 7714 格式合规 + Crossref/OpenAlex 数据库存在性双重核验，再查有没有撤稿（Crossref 的撤稿声明、OpenAlex 记录里的撤稿标记），专治 AI 杜撰文献，也拦得下引用已撤稿文献。
 - **自带指南与脚本** —— 文献检索、写作、构建都按仓库自带的指南和脚本执行，10 个阶段不依赖外部 skill；多 agent 评审、修改验收、证据审计是仓库内的三个独立 skill。
 
-## 快速开始
-
-```bash
-# 1. 克隆项目
-git clone <repo-url>
-cd academic-paper-workflow
-
-# 2. 安装 Python 依赖
-uv sync --locked
-
-# 3a. 研究优先：建科研项目
-/research-workflow init -n "研究项目名" --question "一句话研究问题"
-
-# 3b. 只写论文：建论文项目
-/paper-workflow init -n "论文标题" -t journal-paper
-```
-
 ## 本地检查（与 CI 一致）
 
 ```bash
@@ -55,7 +83,7 @@ uv run python tests/test_verify_references.py
 
 CI（GitHub Actions）在 push / PR 时跑同样的 lint、两个端到端冒烟和一组单元测试；不联网、不构建 docx。
 
-来源对照 `tools/check_provenance.py` 依赖上游克隆，只在本机跑，不进 CI；用法见 `docs/provenance.md`。
+来源对照 `tools/check_provenance.py` 依赖上游克隆，只在本机跑，不进 CI；用法见 [docs/provenance.md](docs/provenance.md)。
 
 ## 10 阶段工作流
 
@@ -166,9 +194,9 @@ Stage 3 内置的三大库（OpenAlex / Semantic Scholar / Crossref）收录的�
 }
 ```
 
-- API Key 申请：https://metaso.cn/search-api/api-keys（需注册）
+- API Key 申请：<https://metaso.cn/search-api/api-keys>（需注册）
 - 远程 HTTP MCP，**不需要 pip/npm 装本地 server**
-- 详细配置、调用示例、能力边界（什么能补、什么补不了）见 `.claude/skills/paper-workflow/references/academic-search-guide.md` §9
+- 详细配置、调用示例、能力边界（什么能补、什么补不了）见 [academic-search-guide.md](.claude/skills/paper-workflow/references/academic-search-guide.md) §9
 
 **用法定位**：秘塔只用作"中文文献发现"，**不替代**知网博硕/闭源 CSSCI 全文的人工核实，**也不参与** Stage 7 的 `verify_references.py` 真实性校验。
 
@@ -176,7 +204,7 @@ Stage 3 内置的三大库（OpenAlex / Semantic Scholar / Crossref）收录的�
 
 万方数据有官方开放平台，并发布了给智能体用的 skill [wfdata-open-skills](https://github.com/wanfangdata/wfdata-open-skills)：`wfdata_query` 按关键词检索，`wfdata_vector_search` 做全文语义检索，`wfdata_get_doc` 取文献详情。可检索的资源有中文与英文期刊、学位论文、会议论文、专利、标准、科技报告、法规等。
 
-- APP_KEY 的申请：登录 www.wfdata.com，在 skill 详情页订阅，到“我的订阅”里管理；配进环境变量 `WFDATA_APP_KEY`
+- APP_KEY 的申请：登录 [www.wfdata.com](https://www.wfdata.com)，在 skill 详情页订阅，到“我的订阅”里管理；配进环境变量 `WFDATA_APP_KEY`
 - 仓库里没有开源许可证，接口的额度与收费以万方官方说明为准
 - 它的接口文档里写的地址是 http；https 同样可用，带着 key 的请求请走 https
 - 用法与接口细节以它的 README 和 `skills/wfdata-search/references/api-catalog.md` 为准
@@ -200,7 +228,7 @@ cd Aut_Sci_Download && pip install -r requirements.txt
 - 支持：Elsevier / Springer / IEEE / arXiv / Unpaywall / Semantic Scholar / PubMed / **知网**
 - 知网中文检索 + 下载需高校账号（FSSO 统一认证或 WebVPN）
 - 仓库自带 Claude Code skill（`.claude/skills/sci-download.md`），克隆后即可在对话中调用
-- 详细配置、路由逻辑、能力边界见 `.claude/skills/paper-workflow/references/academic-search-guide.md` §10
+- 详细配置、路由逻辑、能力边界见 [academic-search-guide.md](.claude/skills/paper-workflow/references/academic-search-guide.md) §10
 
 **用法定位**：只做"下载全文"，不做文献发现（搜文献仍用 OpenAlex/秘塔），不做参考文献校验（仍用 `verify_references.py`）。
 
