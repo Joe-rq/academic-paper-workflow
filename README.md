@@ -1,8 +1,33 @@
 # Academic Paper Workflow
 
 [![CI](https://github.com/Joe-rq/academic-paper-workflow/actions/workflows/ci.yml/badge.svg)](https://github.com/Joe-rq/academic-paper-workflow/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)](https://www.python.org/downloads/)
 
-从研究到论文的中文学术工作流框架：研究优先用 `research-workflow`，写论文用 `paper-workflow`。
+从研究简报到投稿归档的中文学术工作流。研究账本把每条假设、冻结判据、研究记录和结论接到论文断言；证据审计检查正文断言是否被这些证据支持；参考文献核验检查 GB/T 7714 格式、Crossref/OpenAlex 中的存在性记录和撤稿标记。评审与修改默认使用单 agent；需要严格独立把关时，可启用多 agent 评审和修改验收。文献核验用于帮助发现疑似编造和未注明的已撤稿文献；数据库查不到不等于不存在，投稿前仍需人工核验。
+
+研究项目的论文数字从账本取；纯写作项目没有账本，由作者维护数字与来源。叙事由作者写。手上有研究线，用 `research-workflow`；只写一篇论文，用 `paper-workflow`。
+
+## 从研究到投稿
+
+```mermaid
+---
+config:
+  flowchart:
+    wrappingWidth: 280
+    minNodeWidth: 0
+    rankSpacing: 36
+    nodeSpacing: 20
+    padding: 8
+---
+flowchart LR
+  research["研究环<br/>简报 → 假设与冻结判据<br/>研究记录 → 三态结论"] --> ledger["研究账本<br/>ledger.json"]
+  paperOnly["只写论文"] --> draft["draft/paper.md"]
+  ledger --> draft
+  draft --> checks["证据审计<br/>评审与修改<br/>可选多 agent 严格把关<br/>文献核验：编造与撤稿"] --> docx["md → docx"]
+```
+
+研究环把简报、假设、研究记录和三态结论收成 `ledger.json`。只写论文从 `paper-workflow init` 进入 `draft/paper.md`。两条路在投稿前都经过证据审计、参考文献核验和构建；Stage 7/8 默认使用单 agent 评审与修改，需要严格独立把关时可启用 `/paper-review-team` 与 `/paper-revise-loop`。证伪的假设留在账本里；假设如何演进，见下方「研究环（研究优先）」。
 
 ## 两种用法
 
@@ -13,35 +38,44 @@
 
 两者共用证据审计与构建链；研究项目里的论文仍是标准 `paper-workflow` 项目。
 
+## 快速开始
+
+五个 skill 都在 `.claude/skills/`。用 [Claude Code](https://code.claude.com/docs/en/overview) 打开本仓库后，下面的斜杠命令即可用。构建和校验脚本需要 Python 3.11+ 与 [uv](https://docs.astral.sh/uv/getting-started/installation/)。
+
+```bash
+git clone https://github.com/Joe-rq/academic-paper-workflow.git
+cd academic-paper-workflow
+uv sync --locked
+```
+
+```text
+# 研究优先：建科研项目
+/research-workflow init -n "研究项目名" --question "一句话研究问题"
+
+# 只写论文：建论文项目
+/paper-workflow init -n "论文标题" -t journal-paper
+```
+
+`init` 会打印新建项目目录。后续项目命令都要先进入该目录：
+
+```bash
+cd "<init 输出的项目目录>"
+```
+
+研究项目先填 `brief.md`，再走 `hypo` → `freeze` → `study` → `conclude` → `check` → `paper`。只写论文则从 `brainstorm` 进入下面的 10 阶段。
+
 ## 特点
 
 - **研究账本** —— `research-workflow` 把每条假设、冻结判据、研究记录与结论接成 `papers/<slug>/ledger.json`；论文断言可追到具体记录与产物哈希，不是「我记得那个数」。
 - **假设为工作单位** —— 每条假设各占一个 `research/hNNN-<slug>/`，证伪也完整；六种研究类型（实验 / 语料 / 田野 / 档案 / 形式化 / 仿真），不把人文社科排除在外。
-- **论文是视图** —— 论文不拥有证据；数字从账本取，叙事由作者写。
-- **多 agent 评审-修改闭环** —— Stage 7 按论文类型动态组队（基础 4：主编 / 方法论 / 领域 / 魔鬼代言人，按需加统计 / 复现 / 伦理），独立上下文并行对抗评审，汇总时做显式交叉验证；Stage 8 由 Worker/Verifier 对抗循环独立验收修改。突破单 agent 串行扮演多角色的"伪独立评审"，评审与修改都有真独立的对抗把关。
+- **论文是视图** —— 论文不拥有证据；研究项目的数字从账本取，纯写作项目由作者维护数字与来源，叙事由作者写。
+- **可选多 agent 评审-修改闭环** —— Stage 7 按论文类型动态组队（基础 4：主编 / 方法论 / 领域 / 魔鬼代言人，按需加统计 / 复现 / 伦理），独立上下文并行对抗评审，汇总时做显式交叉验证；Stage 8 由 Worker/Verifier 对抗循环独立验收修改。突破单 agent 串行扮演多角色的"伪独立评审"，评审与修改都有真独立的对抗把关。
 - **证据审计** —— `audit` 把正文断言拆成 claim 表，逐条对照项目证据（研究账本、数据、文献笔记、预注册、图表源），输出 PASS / FAIL / INCOMPLETE；`refgap` 检测写后引用缺口。补上 `verify` 查不到的一层：引用存在 ≠ 引用支持那句话。
 - **10 阶段全流程** —— 从选题头脑风暴到投稿归档，覆盖期刊论文 / 毕业论文 / 征文。
 - **中文论文原生** —— GB/T 7714 引用格式、21 条中文 AI 腔自查清单、中文文献检索补丁（秘塔 MCP / 知网下载引导）。
 - **Markdown 即唯一源** —— 论文写为 `draft/paper.md`，格式与内容分离，git diff 可读、版本可控，脚本转 docx。
 - **防 AI 编造参考文献** —— `verify` 对每条参考文献做 GB/T 7714 格式合规 + Crossref/OpenAlex 数据库存在性双重核验，再查有没有撤稿（Crossref 的撤稿声明、OpenAlex 记录里的撤稿标记），专治 AI 杜撰文献，也拦得下引用已撤稿文献。
 - **自带指南与脚本** —— 文献检索、写作、构建都按仓库自带的指南和脚本执行，10 个阶段不依赖外部 skill；多 agent 评审、修改验收、证据审计是仓库内的三个独立 skill。
-
-## 快速开始
-
-```bash
-# 1. 克隆项目
-git clone <repo-url>
-cd academic-paper-workflow
-
-# 2. 安装 Python 依赖
-uv sync --locked
-
-# 3a. 研究优先：建科研项目
-/research-workflow init -n "研究项目名" --question "一句话研究问题"
-
-# 3b. 只写论文：建论文项目
-/paper-workflow init -n "论文标题" -t journal-paper
-```
 
 ## 本地检查（与 CI 一致）
 
@@ -55,7 +89,7 @@ uv run python tests/test_verify_references.py
 
 CI（GitHub Actions）在 push / PR 时跑同样的 lint、两个端到端冒烟和一组单元测试；不联网、不构建 docx。
 
-来源对照 `tools/check_provenance.py` 依赖上游克隆，只在本机跑，不进 CI；用法见 `docs/provenance.md`。
+来源对照 `tools/check_provenance.py` 依赖上游克隆，只在本机跑，不进 CI；用法见 [docs/provenance.md](docs/provenance.md)。
 
 ## 10 阶段工作流
 
@@ -166,9 +200,9 @@ Stage 3 内置的三大库（OpenAlex / Semantic Scholar / Crossref）收录的�
 }
 ```
 
-- API Key 申请：https://metaso.cn/search-api/api-keys（需注册）
+- API Key 申请：<https://metaso.cn/search-api/api-keys>（需注册）
 - 远程 HTTP MCP，**不需要 pip/npm 装本地 server**
-- 详细配置、调用示例、能力边界（什么能补、什么补不了）见 `.claude/skills/paper-workflow/references/academic-search-guide.md` §9
+- 详细配置、调用示例、能力边界（什么能补、什么补不了）见 [academic-search-guide.md](.claude/skills/paper-workflow/references/academic-search-guide.md) §9
 
 **用法定位**：秘塔只用作"中文文献发现"，**不替代**知网博硕/闭源 CSSCI 全文的人工核实，**也不参与** Stage 7 的 `verify_references.py` 真实性校验。
 
@@ -176,7 +210,7 @@ Stage 3 内置的三大库（OpenAlex / Semantic Scholar / Crossref）收录的�
 
 万方数据有官方开放平台，并发布了给智能体用的 skill [wfdata-open-skills](https://github.com/wanfangdata/wfdata-open-skills)：`wfdata_query` 按关键词检索，`wfdata_vector_search` 做全文语义检索，`wfdata_get_doc` 取文献详情。可检索的资源有中文与英文期刊、学位论文、会议论文、专利、标准、科技报告、法规等。
 
-- APP_KEY 的申请：登录 www.wfdata.com，在 skill 详情页订阅，到“我的订阅”里管理；配进环境变量 `WFDATA_APP_KEY`
+- APP_KEY 的申请：登录 [www.wfdata.com](https://www.wfdata.com)，在 skill 详情页订阅，到“我的订阅”里管理；配进环境变量 `WFDATA_APP_KEY`
 - 仓库里没有开源许可证，接口的额度与收费以万方官方说明为准
 - 它的接口文档里写的地址是 http；https 同样可用，带着 key 的请求请走 https
 - 用法与接口细节以它的 README 和 `skills/wfdata-search/references/api-catalog.md` 为准
@@ -200,7 +234,7 @@ cd Aut_Sci_Download && pip install -r requirements.txt
 - 支持：Elsevier / Springer / IEEE / arXiv / Unpaywall / Semantic Scholar / PubMed / **知网**
 - 知网中文检索 + 下载需高校账号（FSSO 统一认证或 WebVPN）
 - 仓库自带 Claude Code skill（`.claude/skills/sci-download.md`），克隆后即可在对话中调用
-- 详细配置、路由逻辑、能力边界见 `.claude/skills/paper-workflow/references/academic-search-guide.md` §10
+- 详细配置、路由逻辑、能力边界见 [academic-search-guide.md](.claude/skills/paper-workflow/references/academic-search-guide.md) §10
 
 **用法定位**：只做"下载全文"，不做文献发现（搜文献仍用 OpenAlex/秘塔），不做参考文献校验（仍用 `verify_references.py`）。
 
